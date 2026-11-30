@@ -14,6 +14,10 @@ interface ImportMetaEnv {
    * A build without these still runs: it says it has nowhere to keep goals, and nothing else.
    */
   readonly VITE_SUPABASE_URL?: string;
+  /**
+   * A legacy `anon` JWT or an `sb_publishable_…` key; which one decides whether it is also sent as
+   * a Bearer token (`supabaseKeyHeaders`). An `sb_secret_…` key is refused as if absent.
+   */
   readonly VITE_SUPABASE_ANON_KEY?: string;
 }
 

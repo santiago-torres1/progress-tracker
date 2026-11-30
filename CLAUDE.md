@@ -300,7 +300,19 @@ is hand-written and must be replaced by `supabase gen types typescript` once the
 reads it and the deploy never sets it.
 
 **Frontend build-time env vars:** `VITE_API_BASE_URL` (empty locally → same-origin via
-proxy; in deploys, the Lambda Function URL discovered at runtime), `VITE_COMMIT_SHA`.
+proxy; in deploys, the Lambda Function URL discovered at runtime), `VITE_COMMIT_SHA`,
+`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+
+**`SUPABASE_ANON_KEY` / `VITE_SUPABASE_ANON_KEY` may hold a legacy `anon` key (a JWT) or a
+publishable key (`sb_publishable_…`)** — the names stay for history, and Supabase retires the
+legacy keys in early 2027. Which one it is decides the headers: the frontend calls Supabase Auth
+itself (no supabase-js), and sends a legacy key as `apikey` and `Authorization: Bearer`, but an
+`sb_` key on `apikey` alone, because it is not a JWT and a visitor whose refresh is rejected can
+never reach their board again. `supabaseKeyKind()` in `frontend/src/lib/supabaseAuth.ts` is the
+one rule, on supabase-js's prefixes. An `sb_secret_…` key bypasses RLS: the frontend treats it as
+no key at all, and `deploy.yml` fails the frontend build rather than publish one — Vite inlines
+the whole env object, so refusing it at runtime alone would still ship it. The backend sends the
+key only through supabase-js, with the caller's JWT as the Bearer token.
 
 **CORS** is configured in exactly one place: the Lambda Function URL (`infra/main`),
 restricted to the CloudFront origin. Express does **not** add CORS middleware — doing both

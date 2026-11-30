@@ -415,6 +415,15 @@ jobs:
             echo "::warning title=Supabase secrets not set::${missing[*]} (from SUPABASE_URL / SUPABASE_ANON_KEY). The deployed app will render but will not be able to sign anyone in, so nothing can be saved."
           fi
 
+          # SUPABASE_ANON_KEY may hold a legacy anon JWT or an sb_publishable_ key; an sb_secret_
+          # key bypasses row-level security. The app refuses one at runtime, but Vite inlines the
+          # whole env object, so a secret built here would still sit in a public JS file. Stop
+          # before building instead — this is a failure, unlike a missing key. Never echo the value.
+          if [[ "${VITE_SUPABASE_ANON_KEY}" =~ ^[[:space:]]*sb_secret_ ]]; then
+            echo "::error title=Secret key in a browser build::SUPABASE_ANON_KEY holds a Supabase secret key (sb_secret_...). Put the publishable key (sb_publishable_...) there instead. Nothing was built or published."
+            exit 1
+          fi
+
           # The build needs no AWS access, so its tooling does not get the credentials.
           env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN npm run build
 
