@@ -101,24 +101,121 @@
 }
 
 /*
- * Held. The glass lifts off its shelf — its shadow and the light under it go with it, so the table
- * shows the gap — and the whole goal takes the accent ring: the only place on the board where a
- * colour means something other than a life area, and it lasts exactly as long as the glass is off
- * the ground. The cell is raised so the ring is not drawn under whatever comes next in the grid.
+ * THE CARRIER (GoalCanvas.tsx, useArrange). One element per cell whose transform IS the drag: the
+ * hook writes `translate()` onto it while a pointer carries the glass, and slides it — and its
+ * neighbours' — home with the Web Animations API. Nothing here ever sets its `transform`: the water
+ * reads that transform as the glass being moved, so a lift or a scale on it would be a slosh nobody
+ * caused. Every decoration below is on the tile or the glass INSIDE it.
  *
- * It is a ring rather than an outline because the focus ring is an outline, and a held glass is
- * usually also the focused one.
+ * It is the cell's grid item, so it needs `min-width: 0` like the cell, or a long word in a label
+ * would widen the column. A long press on a glass is how a finger picks it up, so iOS must not answer
+ * the same press with its callout or a text selection.
  */
-.goal-canvas__cell--held {
+.goal-canvas__carrier {
+  display: grid;
+  min-width: 0;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Moving every frame: its own layer, so the board under it is not repainted sixty times a second.
+   A hint and not a transform, and only while it is moving. */
+.goal-canvas__carrier[data-drag] {
+  will-change: transform;
+}
+
+/*
+ * RAISED for the whole gesture, not just while held. `--held` comes off the cell the moment a glass
+ * is dropped, while the glass is still settling into its slot — and a later sibling paints over an
+ * earlier one, so a glass landing from the right slid UNDER its new neighbours. The carrier's own
+ * state outlives the drop. A carried glass sits over a landing one, so picking up a second glass
+ * while the first is still settling puts the one in hand on top.
+ */
+.goal-canvas__cell--held,
+.goal-canvas__cell:has(> [data-drag='landing']) {
   z-index: 1;
 }
 
+.goal-canvas__cell:has(> [data-drag='following']) {
+  z-index: 2;
+}
+
+/*
+ * HELD — by the keyboard or under a pointer. The glass lifts off its shelf, its shadow and the light
+ * under it going with it so the table shows the gap, and the whole goal takes a ring in ITS OWN AREA'S
+ * colour: the same --goal its liquid and its dot are, and the area is named in the label under the
+ * glass, so the ring is never the only thing saying which one. A ring rather than an outline because
+ * the focus ring is an outline — one colour everywhere, the app's accent — and a held glass is
+ * usually also the focused one. Every area clears 3:1 against every stop of the room in both themes.
+ */
 .goal-canvas__cell--held .goal-tile {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--goal);
 }
 
 /* As specific as GoalTile.css's hover lift (0-4-0) and later in the cascade, so a held glass under
-   the pointer stays held rather than dropping to the hover height. */
-.goal-canvas__cell--held > .goal-tile > .goal-tile__stand > .goal-glass {
+   the pointer stays held rather than dropping to the hover height. A descendant combinator after the
+   cell, so it holds with the carrier in between and without one. */
+.goal-canvas__cell--held .goal-tile > .goal-tile__stand > .goal-glass {
   transform: translateY(-6px);
+}
+
+/*
+ * CARRIED: following the pointer. Higher than held, a little larger, with a soft shadow under the
+ * glass — on the glass, as a drop-shadow, so the shadow is the glass's shape rather than a box. The
+ * goal gets a surface under it while it travels, because it passes over other glasses' labels and two
+ * sets of words on top of each other read as neither.
+ */
+.goal-canvas__carrier[data-drag='following'] > .goal-tile {
+  background-color: color-mix(in srgb, var(--surface) 86%, transparent);
+  box-shadow:
+    0 0 0 2px var(--goal),
+    var(--sh-2);
+  cursor: grabbing;
+}
+
+.goal-canvas__carrier[data-drag='following'] .goal-tile > .goal-tile__stand > .goal-glass {
+  transform: translateY(-10px) scale(1.03);
+  filter: drop-shadow(var(--drop-carried));
+}
+
+/*
+ * LANDING. Nothing is declared: with `following` gone, the glass comes down to its shelf and the ring
+ * and the surface fade over --mo-slow (their transitions are on the tile and the glass), alongside the
+ * carrier's own slide into the slot — so a drop reads as one movement: across, and down.
+ */
+
+/*
+ * ARRIVED. A goal just created stands on the board with a single soft ring of its own colour spreading
+ * out from it and fading — set down, not announced — after its ordinary entrance has finished. On the
+ * tile's own ::after, because --goal is only in scope on the tile. With reduced motion there is no
+ * ripple: the ring simply stands around the new glass for as long as the cell is marked, and goes.
+ */
+.goal-canvas__cell[data-arrived] .goal-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: goal-canvas-arrive 1.4s var(--ease-out) var(--mo-slow) backwards;
+}
+
+@keyframes goal-canvas-arrive {
+  0% {
+    box-shadow: 0 0 0 0 rgb(from var(--goal) r g b / 0);
+  }
+
+  25% {
+    box-shadow: 0 0 0 2px var(--goal);
+  }
+
+  100% {
+    box-shadow: 0 0 0 12px rgb(from var(--goal) r g b / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goal-canvas__cell[data-arrived] .goal-tile::after {
+    box-shadow: 0 0 0 2px var(--goal);
+  }
 }

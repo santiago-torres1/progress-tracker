@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   NOW,
   calendarPayload,
@@ -17,6 +17,30 @@ import { Dashboard } from './Dashboard';
 
 function board(onOpenArchive: () => void = () => undefined) {
   return <Dashboard now={NOW} onOpenArchive={onOpenArchive} />;
+}
+
+/** jsdom has no `scrollIntoView`: this lends it one to watch, for the length of one test. */
+function watchScrolling() {
+  const scrolled = vi.fn<(options?: ScrollIntoViewOptions) => void>();
+  const had = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: scrolled,
+  });
+  onTestFinished(() => {
+    if (had === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    else Object.defineProperty(Element.prototype, 'scrollIntoView', had);
+  });
+  return scrolled;
+}
+
+/** From a full board: Add a goal, the Move-your-body template, and add it. */
+async function addMoveYourBody(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a goal' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Health & Wellbeing/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Move your body/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add it to the board' }));
 }
 
 describe('Dashboard — reading the board', () => {
@@ -158,6 +182,66 @@ describe('Dashboard — making a goal', () => {
     expect(await screen.findByText('That is a full board.')).toBeInTheDocument();
     expect(document.body.textContent).toMatch(/Finish one or put it on the shelf/);
     expect(document.body.textContent).not.toMatch(/error|failed|sorry|cannot/i);
+    // Still in the composer, with everything that was typed: a cap sends nobody anywhere.
+    expect(screen.getByRole('button', { name: 'Add it to the board' })).toBeInTheDocument();
+  });
+
+  /*
+   * The owner: "when adding a new goal, the next step is to 'edit it'. Next step should be to be able
+   * to see it on the shelf with the others." So a new goal lands on the board, in view, with focus,
+   * and is said out loud — and its edit panel stays shut.
+   */
+  it('puts a new goal on the board with the others, in view and focused, rather than opening it', async () => {
+    const created = {
+      ...goalById('goal-run'),
+      id: 'goal-new',
+      title: 'Move my body',
+      sortOrder: 60,
+    };
+    stubFetch({
+      write: (request) =>
+        request.path === '/api/goals' && request.method === 'POST'
+          ? jsonResponse({ goal: created }, 201)
+          : undefined,
+    });
+    const scrolled = watchScrolling();
+
+    renderSignedIn(board());
+    await addMoveYourBody();
+
+    const glass = await screen.findByRole('button', { name: 'Move my body' });
+    // Focus went to it, not to <body> along with the composer.
+    expect(glass).toHaveFocus();
+    // With the others…
+    expect(screen.getByRole('button', { name: 'Run three times a week' })).toBeInTheDocument();
+    // …and not opened for editing: no panel, no composer.
+    expect(screen.queryByRole('button', { name: 'Target days' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add it to the board' })).not.toBeInTheDocument();
+
+    // Said where a screen reader hears it. The words are copy-agent's; the goal's name is the fact.
+    expect(
+      screen.getAllByRole('status').some((region) => region.textContent.includes('Move my body')),
+    ).toBe(true);
+
+    // Brought into view only if it was out of it, and marked for a moment for design to greet.
+    expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+    expect(glass.closest('li')).toHaveAttribute('data-arrived');
+  });
+
+  it('keeps a create that did not go through in the composer, with nothing on the board', async () => {
+    stubFetch({
+      write: (request) =>
+        request.path === '/api/goals' && request.method === 'POST'
+          ? jsonResponse({ error: 'unavailable', reason: 'upstream_error' }, 503)
+          : undefined,
+    });
+
+    renderSignedIn(board());
+    await addMoveYourBody();
+
+    expect(await screen.findByText('Nothing to show just now.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add it to the board' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Move my body' })).not.toBeInTheDocument();
   });
 });
 

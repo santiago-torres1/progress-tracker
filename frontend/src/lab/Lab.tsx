@@ -387,7 +387,7 @@ function createCell(
   const color = styles.color.trim() || 'rgb(120, 120, 120)';
   const dpr = window.devicePixelRatio || 1;
   const frame = host.dataset.t;
-  const tints = readShippedTints(styles);
+  const tints = readShippedTints(window.matchMedia('(prefers-color-scheme: dark)').matches);
   const caption = host.querySelector<HTMLElement>('figcaption');
   const base = {
     freezeAt: frame === undefined ? null : Number.parseFloat(frame),

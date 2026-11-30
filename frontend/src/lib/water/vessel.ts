@@ -110,3 +110,21 @@ export function createGlass(
     taper: vessel.taper,
   });
 }
+
+/*
+ * Which water is in which glass, for a bench or a test to LOOK at and never to drive: `GoalWater`
+ * places each model here against its host, and only `lab/` and the tests read it back. Weak, so a
+ * glass that goes takes its entry with it.
+ */
+const placed = new WeakMap<Element, Slosh>();
+
+/** Record (or, with null, forget) the water drawn in `element`. */
+export function placeGlass(element: Element, model: Slosh | null): void {
+  if (model === null) placed.delete(element);
+  else placed.set(element, model);
+}
+
+/** The water drawn in `element`, if any. For the bench and the tests. */
+export function glassIn(element: Element): Slosh | undefined {
+  return placed.get(element);
+}

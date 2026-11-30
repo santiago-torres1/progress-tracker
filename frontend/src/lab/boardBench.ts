@@ -12,6 +12,8 @@
  *   &scene=pour|undo|move|all    a tick on "Move your body" (1/3 → 2/3) and its pour; that tick
  *                                undone after 1.5 s; a keyboard move (the large glass taken two
  *                                places left); every glass poured at once
+ *   &scene=drag|fling            a glass picked up by a pointer, carried three slots and dropped, on
+ *                                the board `useArrange` drives: see dragBench.ts
  *   &frame=24                    stop after this many frames of the scene and leave them on screen
  *
  * The cost lands in `<pre id="bench-result">` as JSON. Drawing is the time to issue the canvas calls;
@@ -27,6 +29,7 @@ import { moveTile } from '../lib/layout';
 import { frameForBench, holdForBench } from '../lib/water/driver';
 import { STEP_S } from '../lib/water/slosh';
 import type { GoalSummary } from '../types/api';
+import { ArrangedBoard, createDrag, type DragResult } from './dragBench';
 
 const FRAME_MS = STEP_S * 1000;
 
@@ -45,6 +48,7 @@ export interface BoardBenchResult {
   rest: Phase;
   scene: string;
   during: Phase;
+  drag?: DragResult;
 }
 
 function ticked(goals: readonly GoalSummary[], id: string, by: number): GoalSummary[] {
@@ -65,10 +69,13 @@ export function runBoardBench(host: HTMLElement, params: URLSearchParams): Board
 
   holdForBench(true);
   const root = createRoot(host);
+  const dragging = scene === 'drag' || scene === 'fling';
   const show = (goals: readonly GoalSummary[]): void => {
     flushSync(() => {
       root.render(
-        createElement('div', { className: 'lab-board' }, createElement(GoalCanvas, { goals })),
+        dragging
+          ? createElement(ArrangedBoard, { initial: goals })
+          : createElement('div', { className: 'lab-board' }, createElement(GoalCanvas, { goals })),
       );
     });
   };
@@ -77,17 +84,22 @@ export function runBoardBench(host: HTMLElement, params: URLSearchParams): Board
   show(goals);
 
   let now = 1000;
-  const run = (count: number, during?: (frame: number) => void): Phase => {
+  const run = (
+    count: number,
+    during?: (frame: number, now: number) => void,
+    after?: (frame: number, carriersRead: number, awake: boolean) => void,
+  ): Phase => {
     const costs: number[] = [];
     let read = 0;
     let draw = 0;
     let mostMoving = 0;
     for (let f = 0; f < count; f += 1) {
-      during?.(f);
       now += FRAME_MS;
+      during?.(f, now);
       const started = performance.now();
       const frame = frameForBench(now);
       costs.push(performance.now() - started);
+      after?.(f, frame.carriersRead, frame.awake);
       read += frame.readMs;
       draw += frame.drawMs;
       mostMoving = Math.max(mostMoving, frame.moving);
@@ -109,7 +121,14 @@ export function runBoardBench(host: HTMLElement, params: URLSearchParams): Board
   const rest = run(60);
 
   let during: Phase;
-  if (scene === 'move') {
+  if (dragging) {
+    const drag = createDrag(host, goals, scene, params);
+    const after = Number.parseInt(params.get('run') ?? '', 10) || 240;
+    const frames = Number.isFinite(stopAt) ? stopAt : drag.releaseFrame + after;
+    during = run(frames, drag.before, drag.after);
+    if (Number.isFinite(stopAt)) drag.freeze();
+    return { glasses: GOALS.length, rest, scene, during, drag: drag.result() };
+  } else if (scene === 'move') {
     // A keyboard move: "Put something aside" (large, 62%) taken two places to the left, into the
     // first slot, as two presses of an arrow key do — the layout jumps; the hand carries it.
     goals = moveTile(goals, 2, 0);

@@ -47,16 +47,19 @@ export function traceVessel(sink: PathSink, width: number, height: number, r: nu
   sink.closePath();
 }
 
-/** The first liquid's depths, `--tint-top` / `-bot` / `-deep` (and `-full`), for the particle row. */
-export function readShippedTints(styles: CSSStyleDeclaration): {
+/**
+ * The first liquid's depths, for the particle row: what `--tint-top` / `-bot` / `-deep` (and `-full`)
+ * were in `tokens.css` when that liquid shipped, light and dark. Constants rather than read from the
+ * page, because nothing in the app reads those tokens any more and they can go.
+ */
+const SHIPPED_TINTS = {
+  light: { resting: [0.09, 0.17, 0.23], full: [0.14, 0.22, 0.26] },
+  dark: { resting: [0.13, 0.24, 0.28], full: [0.18, 0.27, 0.3] },
+} as const;
+
+export function readShippedTints(dark: boolean): {
   resting: readonly [number, number, number];
   full: readonly [number, number, number];
 } {
-  const read = (suffix: string, fallback: readonly [number, number, number]) => {
-    const get = (name: string): number =>
-      Number.parseFloat(styles.getPropertyValue(`--tint-${name}${suffix}`)) / 100;
-    const stops = [get('top'), get('bot'), get('deep')] as const;
-    return stops.every((stop) => Number.isFinite(stop)) ? stops : fallback;
-  };
-  return { resting: read('', [0.13, 0.24, 0.28]), full: read('-full', [0.18, 0.27, 0.3]) };
+  return SHIPPED_TINTS[dark ? 'dark' : 'light'];
 }

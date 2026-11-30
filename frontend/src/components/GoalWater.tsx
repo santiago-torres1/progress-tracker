@@ -15,6 +15,10 @@
  *
  * ONE LOOP FOR THE WHOLE BOARD (`driver.ts`), which reads every glass's position before anything is
  * drawn, and stops when nothing moves: a sleeping glass is neither stepped nor painted.
+ *
+ * CARRIED, IT SLOSHES. A glass on a board that can be rearranged sits in a carrier (`GoalCanvas`),
+ * and while a pointer carries it — or it slides aside, or settles into its slot — the carrier's
+ * transform is handed to the loop as motion, both axes.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -22,7 +26,7 @@ import { join, wake } from '../lib/water/driver';
 import { createLiquidRenderer, liquidStops } from '../lib/water/liquidPaint';
 import type { Slosh } from '../lib/water/slosh';
 import { readLiquidTints, type WaterTints } from '../lib/water/tints';
-import { createGlass, readVesselBox, type LiquidVessel } from '../lib/water/vessel';
+import { createGlass, placeGlass, readVesselBox, type LiquidVessel } from '../lib/water/vessel';
 import './GoalWater.css';
 
 export interface GoalWaterProps {
@@ -110,6 +114,7 @@ export function GoalWater({ level }: GoalWaterProps) {
         const previous = model;
         model = createGlass(next);
         model.setLevel(levelRef.current, false);
+        placeGlass(host, model);
         previous?.dispose();
         vessel = next;
       }
@@ -143,6 +148,13 @@ export function GoalWater({ level }: GoalWaterProps) {
 
     const leave = join({
       element: host,
+      /*
+       * On a board that can be rearranged, the cell's carrier: the element `useArrange` translates
+       * to follow the pointer and slides into place. Its transform is the glass being carried, so
+       * the water feels it; the lift and scale a carried glass is drawn with are on the glass, inside
+       * it, and are not. Found once: a board that gains or loses carriers remounts its tiles.
+       */
+      carrier: host.closest<HTMLElement>('[data-carrier]') ?? undefined,
       accelerated(ax, ay) {
         if (model === null) return;
         // A full glass holds still: at the brim there is nowhere for a slosh to go but over it.
@@ -180,6 +192,7 @@ export function GoalWater({ level }: GoalWaterProps) {
       dark?.removeEventListener('change', onTheme);
       lessMotion?.removeEventListener('change', onLessMotion);
       model?.dispose();
+      placeGlass(host, null);
       renderer.destroy();
       canvas.remove();
       setLive(false);

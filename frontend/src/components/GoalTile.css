@@ -16,6 +16,16 @@
  */
 
 .goal-tile {
+  /*
+   * The area's colour as INK — for the words a highlighted control says ("Done", pressed or hovered).
+   * The plain hue is fine as a ring or a mark, where 3:1 is the bar; as 13px text on a tint of itself
+   * Health measured 4.29:1 pressed and 4.40:1 hovered in light, under the 4.5:1 text needs. Mixed 15%
+   * towards --text it goes darker in light and lighter in dark, one formula for both rooms: the worst
+   * of all six areas, both states, both themes is then 5.15:1. Declared here because --goal is in
+   * scope on the tile and nowhere above it.
+   */
+  --goal-ink: color-mix(in srgb, var(--goal) 85%, var(--text));
+
   position: relative;
   display: flex;
   flex-direction: column;
@@ -34,8 +44,21 @@
   /* Capped: a board settles in one after another, but a goal created onto a board of twenty should
      not wait most of a second for its turn to exist. */
   animation-delay: calc(min(var(--i, 0), 8) * 40ms);
-  /* the picked-up ring (GoalCanvas.css) arrives rather than appears */
-  transition: box-shadow var(--mo-slow) var(--ease-out);
+  /* the picked-up ring and the surface a carried glass travels on (GoalCanvas.css) arrive rather
+     than appear, and fade as it lands */
+  transition:
+    box-shadow var(--mo-slow) var(--ease-out),
+    background-color var(--mo-slow) var(--ease-out);
+}
+
+/*
+ * The entrance plays once per board. A browser restarts an animation whenever its element is put back
+ * into the document, and every reorder moves tiles' nodes, so on a board GoalCanvas has marked
+ * entered (after the entrance window, or at the first pick-up) a moved glass would blink out and
+ * fade back in. A leaving tile keeps its own animation; a tile outside a board keeps its entrance.
+ */
+.goal-canvas[data-entered] .goal-tile:not(.goal-tile--leaving) {
+  animation: none;
 }
 
 button.goal-tile {
@@ -245,14 +268,14 @@ button.goal-tile:active .goal-glass,
 /* Done. It stays pressable, because undo is the same button pressed again — so it reads as a
    state the control is in, never as a control that has been spent. */
 .goal-tile__action[aria-pressed='true'] {
-  color: var(--goal);
+  color: var(--goal-ink);
   border-color: color-mix(in srgb, var(--goal) 55%, var(--border-strong));
   background-color: color-mix(in srgb, var(--goal) 12%, var(--surface));
 }
 
 @media (hover: hover) {
   .goal-tile__action:hover:not(:disabled) {
-    color: var(--goal);
+    color: var(--goal-ink);
     border-color: var(--goal);
     background-color: color-mix(in srgb, var(--goal) 10%, var(--surface));
   }

@@ -220,6 +220,50 @@ describe('GoalWater', () => {
     expect((half?.steps ?? 0) - (before[1] ?? 0)).toBeGreaterThan(0);
   });
 
+  /*
+   * Round five: on a board that can be rearranged, a glass sits in its cell's carrier, and a pointer
+   * drag is that carrier's transform. The water feels it; an idle carrier is never even read.
+   */
+  it('is carried by its carrier: the drag sloshes it, and a carrier at rest costs nothing', async () => {
+    stubMedia(() => false);
+    stubCanvas();
+    const { container } = render(
+      <div data-carrier="">
+        <GoalWater level={0.5} />
+      </div>,
+    );
+    const carrier = container.querySelector<HTMLElement>('[data-carrier]');
+    if (carrier === null) throw new Error('no carrier');
+    const shift = { x: 0 };
+    let reads = 0;
+    const original = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => {
+      if (target !== carrier) return original(target, pseudo);
+      reads += 1;
+      return { transform: `matrix(1, 0, 0, 1, ${String(shift.x)}, 0)` } as CSSStyleDeclaration;
+    });
+    await frames(3);
+    const [glass] = made;
+    expect(glass?.asleep).toBe(true);
+
+    // Pressed and held: the loop runs, the carrier has not moved, and nothing reads it.
+    window.dispatchEvent(new Event('pointerdown'));
+    await frames(3);
+    expect(reads).toBe(0);
+    const before = glass?.steps ?? 0;
+
+    // Dragged: the transform follows the pointer, and the water feels the hand.
+    for (let i = 1; i <= 5; i += 1) {
+      shift.x = 25 * i;
+      carrier.style.transform = `translate(${String(shift.x)}px, 0px)`;
+      await frames(1);
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(glass?.hand ?? 0).toBeGreaterThan(0);
+    expect((glass?.steps ?? 0) - before).toBeGreaterThan(0);
+    window.dispatchEvent(new Event('pointerup'));
+  });
+
   it('lets go at once if less motion is asked for while it runs, and cleans up on unmounting', async () => {
     const media = stubMedia(() => false);
     stubCanvas();

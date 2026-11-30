@@ -7,7 +7,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { layoutDiff, moveTile, positionMessage, resizeTile } from './layout';
+import {
+  edgeScrollSpeed,
+  layoutDiff,
+  moveTile,
+  nearestSlot,
+  positionMessage,
+  resizeTile,
+  type Box,
+} from './layout';
 import { goalsPayload } from '../test/fixtures';
 import type { GoalSummary } from '../types/api';
 
@@ -94,6 +102,64 @@ describe('layoutDiff', () => {
     if (extra === undefined) throw new Error('fixture board is empty');
 
     expect(layoutDiff([], [{ ...extra, sortOrder: 999 }])).toEqual([]);
+  });
+});
+
+/** Three to a shelf, 200 x 300 each: slot i's centre is (100 + 200·col, 150 + 300·row). */
+function shelves(count: number): Box[] {
+  return Array.from({ length: count }, (_, index) => ({
+    left: (index % 3) * 200,
+    top: Math.floor(index / 3) * 300,
+    width: 200,
+    height: 300,
+  }));
+}
+
+describe('nearestSlot', () => {
+  const slots = shelves(5);
+
+  it('picks the slot whose centre is nearest the carried glass, across shelves', () => {
+    expect(nearestSlot({ x: 290, y: 160 }, slots, 0)).toBe(1);
+    expect(nearestSlot({ x: 480, y: 440 }, slots, 0)).toBe(4);
+    expect(nearestSlot({ x: 90, y: 470 }, slots, 2)).toBe(3);
+  });
+
+  it('stays put while the glass is nearest its own slot', () => {
+    expect(nearestSlot({ x: 130, y: 190 }, slots, 0)).toBe(0);
+  });
+
+  it('does not change its mind on a pixel of tremor between two slots', () => {
+    // 4px nearer slot 1 than slot 0: not enough to swap a whole row over.
+    expect(nearestSlot({ x: 202, y: 150 }, slots, 0, 12)).toBe(0);
+    // Well past the middle: it goes.
+    expect(nearestSlot({ x: 240, y: 150 }, slots, 0, 12)).toBe(1);
+  });
+
+  it('skips a cell with no box, and keeps the glass where it is when there is nowhere to go', () => {
+    expect(nearestSlot({ x: 300, y: 150 }, [slots[0] ?? null, null], 0)).toBe(0);
+    expect(nearestSlot({ x: 300, y: 150 }, [], 0)).toBe(0);
+  });
+});
+
+describe('edgeScrollSpeed', () => {
+  const zones = { top: 120, bottom: 72 };
+
+  it('does nothing away from the edges', () => {
+    expect(edgeScrollSpeed(400, 800, zones, 900)).toBe(0);
+    expect(edgeScrollSpeed(120, 800, zones, 900)).toBe(0);
+    expect(edgeScrollSpeed(728, 800, zones, 900)).toBe(0);
+  });
+
+  it('scrolls up near the top and down near the bottom, faster the deeper it goes', () => {
+    expect(edgeScrollSpeed(60, 800, zones, 900)).toBeCloseTo(-450);
+    expect(edgeScrollSpeed(0, 800, zones, 900)).toBe(-900);
+    expect(edgeScrollSpeed(764, 800, zones, 900)).toBeCloseTo(450);
+    expect(edgeScrollSpeed(800, 800, zones, 900)).toBe(900);
+  });
+
+  it('never crawls so slowly that a browser rounding to whole pixels would not move', () => {
+    expect(edgeScrollSpeed(119, 800, zones, 900)).toBe(-90);
+    expect(edgeScrollSpeed(729, 800, zones, 900)).toBe(90);
   });
 });
 
