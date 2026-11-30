@@ -92,9 +92,11 @@
 
   /* --- The logo --------------------------------------------------
      The designer's colours, unchanged (docs/brand/NOTE.md): an ink glass and teal water, with a
-     dark-ground pair below. Only MarkIcon uses these. The teal is the brand's water, not an area
-     colour, and was chosen by the owner knowing it sits near Work's. public/favicon.svg and the
-     PNG icons carry the same values baked in; a change here is a change to docs/brand too. */
+     dark-ground pair below. MarkIcon uses both; the front door's hero glass uses the water, so the
+     glass beside the lockup is filled with the mark's own teal (WelcomeScreen.css). The teal is the
+     brand's water, not an area colour, and was chosen by the owner knowing it sits near Work's.
+     public/favicon.svg and the PNG icons carry the same values baked in; a change here is a change
+     to docs/brand too. */
   --logo-ink: #16201a;
   --logo-water: #4e9aa7;
 

@@ -22,6 +22,13 @@
  *
  * Geometry comes from the `--vessel-*` tokens through `readVessel`, the same reader the live water
  * uses, read once. The foot under the floor (`--vessel-foot`) is glass, outside the liquid.
+ *
+ * `size` is one of the board's three glasses, or an explicit `{ width, height }` for a glass that is
+ * not a goal's — the front door's hero. An explicit glass is the same tumbler at another size: the
+ * tokens' taper, and a floor rounded by the same share of its width. It is drawn at that size, not
+ * scaled up from a small one, because the live water's canvas is sized to the slot's layout box and
+ * a transform would stretch its pixels. The rim, the strokes and the etches stay in fixed px, as the
+ * live painter's surface band and meniscus do, so the water and the glass keep one eye height.
  */
 
 import { useId, type CSSProperties, type ReactNode } from 'react';
@@ -43,8 +50,18 @@ import type { GoalSize } from '../types/api';
 import type { StyleWithVars } from '../types/style';
 import './GoalGlass.css';
 
+/** A glass's inside, CSS px: the rim's width and the depth from rim to floor. */
+export interface GlassDimensions {
+  width: number;
+  height: number;
+}
+
 export interface GoalGlassProps {
-  size: GoalSize;
+  /**
+   * One of the board's three glasses, or an explicit inside for a glass that is not a goal's. An
+   * explicit one is rounded to whole px, so the live water's canvas lands on the pixel grid.
+   */
+  size: GoalSize | GlassDimensions;
   /** Where the water sits, 0–100 — `TileDetail.level`. */
   level: number;
   /** A habit's minimum, 0–100, etched on both walls. */
@@ -99,6 +116,16 @@ function readGeometry(): Geometry {
     foot: Number.isFinite(foot) && foot >= 0 ? foot : 0.06,
   };
   return geometry;
+}
+
+/**
+ * A glass of an explicit size with the board's shape: `shape`'s taper, and its floor radius as the
+ * same share of the width (`--vessel-floor-r` is a fraction of the rim, not a length).
+ */
+function explicitVessel(shape: LiquidVessel, box: GlassDimensions): LiquidVessel {
+  const width = Math.max(1, Math.round(box.width));
+  const height = Math.max(1, Math.round(box.height));
+  return { width, height, taper: shape.taper, radius: (shape.radius / shape.width) * width };
 }
 
 const f = (n: number): string => (Math.round(n * 100) / 100).toString();
@@ -181,7 +208,7 @@ export function GoalGlass({
   const id = (name: string): string => `goal-glass-${name}-${uid}`;
 
   const { vessels, foot: footShare } = readGeometry();
-  const vessel = vessels[size];
+  const vessel = typeof size === 'string' ? vessels[size] : explicitVessel(vessels.large, size);
   const { width: W, height: H, taper } = vessel;
   const fill = Math.min(Math.max(level / 100, 0), 1);
   const full = level >= 100;
