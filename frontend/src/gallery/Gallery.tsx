@@ -21,6 +21,7 @@ import { WelcomeScreen } from '../screens/WelcomeScreen';
 import { BoardMeasure } from './BoardMeasure';
 import { GALLERY_NOW, GOALS, PROFILE, WEEK } from './fixtures';
 import { GlassLevels, GlassStudy } from './GlassStudy';
+import { SteppedClock, WelcomeAlone, WelcomeFrame, WelcomeMeasure } from './WelcomeMeasure';
 import type { Arrange, ArrangeHandleProps } from '../lib/useArrange';
 import type { GoalSummary } from '../types/api';
 import './gallery.css';
@@ -114,6 +115,12 @@ function board(heldId: string | null, undoable: ReadonlySet<string>) {
 }
 
 export function Gallery() {
+  // The front door on its own, and in a frame of a given viewport: see WelcomeMeasure.tsx.
+  const search = new URLSearchParams(window.location.search);
+  if (search.get('bare') === 'welcome') return <WelcomeAlone />;
+  const frame = search.get('frame');
+  if (frame !== null) return <WelcomeFrame size={frame} />;
+
   // `?phone=1`: every stage is a 390px phone with the shell's 16px gutters, so a board inside is
   // 358px. Not the window — headless Chrome on Windows never lays out narrower than 500px, so a 390
   // window is a 500 page cropped. The shelves' columns follow the board's width (auto-fill), so this
@@ -183,9 +190,13 @@ export function Gallery() {
 
       <Case
         title="Welcome · the front door"
-        note="The page a new visitor sees. Its glass is its own (WelcomeScreen.css), not a goal tile."
+        note="The page a new visitor sees. Its glass is the board's own GoalGlass with live water in the mark's teal, standing empty for 400ms and then poured to 54%. For screenshots use ?frame=375x667&clock=stepped (a true viewport, the pour on virtual time) and add &measure=welcome for its numbers: see WelcomeMeasure.tsx."
       >
         <WelcomeScreen onBegin={() => undefined} />
+        {new URLSearchParams(window.location.search).get('clock') === 'stepped' && <SteppedClock />}
+        {new URLSearchParams(window.location.search).get('measure') === 'welcome' && (
+          <WelcomeMeasure />
+        )}
       </Case>
 
       <Case

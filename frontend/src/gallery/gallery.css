@@ -48,6 +48,12 @@
   box-shadow: 0 0 0 1px var(--border-strong);
 }
 
+/* `?bare=welcome` and `?frame=WxH`: a page that is only the front door, or only a frame holding it.
+   No scrollbar, so the page's width is its viewport's, as on a phone with overlay scrollbars. */
+html:has(.gal-bare) {
+  scrollbar-width: none;
+}
+
 /* The shell brings its own 16px gutters; the stage adding a second pair made its board 326px. */
 .gal--phone .gal__stage:has(> .shell) {
   padding: 0;
