@@ -11,8 +11,24 @@ import type {
 /*
  * The product API contract.
  *
- * This is the shared shape: the backend produces it and the frontend will import it verbatim
- * rather than redeclaring it. Two rules keep it honest.
+ * This is the only copy of it. The backend produces these shapes and the frontend imports them
+ * from this file: frontend/src/types/api.ts is a single `export type * from` this module, so both
+ * ends are compiled against the same declarations and there is no mirror to keep in step. A type
+ * only the UI needs (a narrowed `TimedEntry`, say) lives in frontend/src/types/, not here.
+ *
+ * The frontend compiles this file with ITS OWN compiler options, and its CI job never installs
+ * backend/node_modules. So, unlike the rest of the backend:
+ *
+ * - Import nothing but sibling type modules in this directory (today `./database.js`), and only
+ *   with `import type`. A package import, even a type-only one from express or supabase-js,
+ *   resolves on a laptop where both packages are installed and fails in the frontend's CI job.
+ * - Declare types only. A value here could never reach the frontend — the re-export is
+ *   `export type`, and the compiler refuses to let anything use it as a value — so it would be
+ *   dead weight on one side and a temptation to import backend code on the other.
+ *
+ * frontend/src/types/api.test.ts enforces the first rule, and that the re-export stays type-only.
+ *
+ * Two rules keep the contract itself honest.
  *
  * 1. It is shaped for the UI, not for the database. camelCase, no `user_id`, numbers as
  *    numbers, `date` as `YYYY-MM-DD`, instants as ISO-8601 `…Z`.
@@ -50,12 +66,12 @@ export interface LifeArea extends GoalArea {
 }
 
 /**
- * How full the ring is, and what rule produced it, so the UI can label it honestly instead of
+ * How full the glass is, and what rule produced it, so the UI can label it honestly instead of
  * pretending the three kinds mean the same thing.
  *
  * `fraction` is null exactly when `basis` is `'none'`: an open-ended scheduled goal with
  * nothing due yet has no denominator, and the tile should show its session count rather than
- * a 0% ring.
+ * a 0% glass.
  */
 export interface GoalProgress {
   basis: ProgressBasis;

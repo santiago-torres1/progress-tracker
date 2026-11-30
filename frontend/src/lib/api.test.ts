@@ -253,9 +253,10 @@ describe('fetchRecurrences', () => {
 /*
  * The session profile, which the profile page renders whole.
  *
- * `types/api.ts` is a hand-kept mirror of the backend's contract, so these are the tests that
- * notice when the two drift: every field the backend documents has to survive the parser, and a
- * body missing one has to come back `malformed` rather than as a profile with holes in it.
+ * The type is the backend's own (`types/api.ts` re-exports it), so it cannot drift; the parser
+ * can. These are the tests that notice: every field the contract documents has to survive the
+ * parser, and a body missing one has to come back `malformed` rather than as a profile with holes
+ * in it.
  */
 describe('fetchSession', () => {
   it('keeps every field of the profile, stats included', async () => {

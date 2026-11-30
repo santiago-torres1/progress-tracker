@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { CalendarEntry, TimedEntry, UntimedEntry } from '../types/api';
+import type { CalendarEntry } from '../types/api';
+import type { TimedEntry, UntimedEntry } from '../types/calendar';
 import { EntryBar, type EntryDisplay } from './EntryBar';
 import { formatCalendarDate, formatTime, plural } from './format';
 import './CalendarDay.css';
