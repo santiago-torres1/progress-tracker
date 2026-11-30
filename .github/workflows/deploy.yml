@@ -189,18 +189,23 @@ jobs:
       # GIT_SHA is deliberately absent: it is baked into the image, and a variable would override
       # it. The request is built with jq from the environment (secrets never appear in a command
       # line or a shell string) into a private temp file that is removed right after use.
+      #
+      # SUPABASE_SERVICE_ROLE_KEY is deliberately absent too, and because the map is replaced,
+      # leaving it out is what removes it from the function. It bypasses row-level security, and
+      # this is the one function that faces the internet: every request runs as its caller, and
+      # GET /health/db probes with the anon key. Nothing the Lambda runs reads it. Do not add it
+      # back here; a maintenance job that needs it belongs somewhere that is not serving requests.
       - name: Set Lambda environment
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           missing=()
-          for name in SUPABASE_URL SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY; do
+          for name in SUPABASE_URL SUPABASE_ANON_KEY; do
             [[ -n "${!name}" ]] || missing+=("${name}")
           done
           if (( ${#missing[@]} > 0 )); then
-            echo "::warning title=Supabase secrets not set::${missing[*]}. They are left out of the Lambda environment, and GET /health/db will report unconfigured."
+            echo "::warning title=Supabase secrets not set::${missing[*]}. They are left out of the Lambda environment: GET /health/db will report unconfigured and every /api request will answer 503."
           fi
 
           umask 077
@@ -212,7 +217,6 @@ jobs:
               Variables: ({
                 SUPABASE_URL: env.SUPABASE_URL,
                 SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY,
-                SUPABASE_SERVICE_ROLE_KEY: env.SUPABASE_SERVICE_ROLE_KEY,
                 NODE_ENV: "production"
               } | with_entries(select(.value != null and .value != "")))
             }
@@ -251,7 +255,9 @@ jobs:
           done
 
           # Supabase is reported, not required: a deploy without Supabase configured is valid.
-          # The endpoint never echoes secrets; only status and reason are printed anyway.
+          # The endpoint never echoes secrets; only status and reason are printed anyway. Its
+          # answer is memoised per instance for 30 s, but never stale here: the configuration
+          # update above replaced every execution environment, so this lands on a fresh one.
           db_body="$(curl --silent --show-error --max-time 15 "${function_url}/health/db" || true)"
           db_status="$(jq -r '.status // "unknown"' <<< "${db_body}" 2> /dev/null || echo "unreadable")"
           db_reason="$(jq -r '.reason // "none"' <<< "${db_body}" 2> /dev/null || echo "none")"
@@ -382,9 +388,9 @@ jobs:
       # the Function URL, the commit, and the Supabase project + anon key the browser signs in
       # against. The anon key grants nothing on its own — row-level security is what protects the
       # data — which is exactly why SUPABASE_SERVICE_ROLE_KEY is NOT in this list and must never
-      # be. It is referenced once in this workflow, in the backend job's Lambda environment, and
-      # nothing in frontend/ reads it (Vite only inlines names beginning with VITE_, so it could
-      # not reach the bundle even by accident).
+      # be. Nothing in this workflow reads it (not even the backend job: the Lambda does not hold
+      # it), and nothing in frontend/ reads it (Vite only inlines names beginning with VITE_, so it
+      # could not reach the bundle even by accident).
       #
       # Both values are read from `secrets` HERE rather than passed down from the backend job, for
       # the same reason the Function URL is looked up again above: AWS_REGION is a secret, so the

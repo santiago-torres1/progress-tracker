@@ -100,11 +100,17 @@ resource "aws_lambda_function" "backend" {
   lifecycle {
     # CI owns both of these after the first apply:
     #   image_uri   : `aws lambda update-function-code --image-uri <repo>:<sha>`
-    #   environment : `aws lambda update-function-configuration` sets SUPABASE_*
-    #                 from GitHub secrets
+    #   environment : `aws lambda update-function-configuration` sets
+    #                 SUPABASE_URL and SUPABASE_ANON_KEY from GitHub secrets
     # Without this, every `terraform apply` would roll the function back to the
-    # bootstrap image and wipe its environment variables. Supabase credentials
-    # never pass through Terraform or its state.
+    # bootstrap image and wipe its environment variables.
+    #
+    # ignore_changes stops Terraform WRITING the environment, not READING it:
+    # every plan and apply refreshes this resource and records its current
+    # variables in state. So whatever the deploy put there is in the state file
+    # in S3 (and its noncurrent versions) — never put a secret in this
+    # function's environment. Until the service-role key left the Lambda, a copy
+    # of it reached state this way; turning the legacy keys off is what retires it.
     ignore_changes = [image_uri, environment]
   }
 

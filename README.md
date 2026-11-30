@@ -84,7 +84,7 @@ image locally.
 
 ```bash
 npm run setup                                # installs root, frontend/ and backend/ dependencies
-cp backend/.env.example backend/.env         # SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
+cp backend/.env.example backend/.env         # SUPABASE_URL, SUPABASE_ANON_KEY
 cp frontend/.env.example frontend/.env       # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
 npm run dev                                  # backend on :3001 + frontend on :5173
 ```
@@ -208,16 +208,17 @@ Losing it deletes nothing; the resources can be re-imported.
 
 ### Required GitHub secrets
 
-All nine must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
+All eight must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
 **not** stored — it is derived at runtime.
 
 | Secret                                                                                                                         | Where it comes from                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`, `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID` | `terraform -chdir=infra/main output -json github_secrets` (step 4 above) |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`                                                               | Supabase dashboard → Project Settings → API                              |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`                                                                                            | Supabase dashboard → Project Settings → API                              |
 
-The anon key is public by design and is built into the frontend. The service-role key bypasses
-row-level security: it is only ever set on the Lambda and must never reach the browser.
+The anon key is public by design: it is built into the frontend and set on the Lambda. The
+service-role key bypasses row-level security, and nothing holds it — not the Lambda, not the
+browser, not the deploy.
 
 ### Recommended branch protection (set these by hand in GitHub's UI)
 
@@ -267,12 +268,9 @@ Roughly in priority order:
 
 | Limitation                                            | Detail                                                                                                                                             |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **The service-role key is on the serving Lambda**     | Only the public `GET /health/db` probe uses it, but it bypasses RLS. Probing with the anon key would let it leave the Lambda entirely.             |
 | **The spend ceiling is not in Terraform**             | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages. |
 | **The Function URL is public at the AWS level**       | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.    |
 | **Images are tagged by commit SHA only**              | ECR keeps the 10 newest images, so the image behind an older release is eventually expired and cannot be rolled back to.                           |
 | **The 90-day expiry sweep must be scheduled by hand** | Nothing in the migrations schedules it; see [`supabase/README.md`](supabase/README.md).                                                            |
-| **`/health/db` calls Supabase on every request**      | It is public and unthrottled, so it can burn Supabase quota.                                                                                       |
-| **Supabase keys live in the Lambda's environment**    | Readable by anyone with AWS console access to the function. Move to SSM Parameter Store or Secrets Manager when the account has more users.        |
 | **No staging, no custom domain, single region**       | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                       |
 | **CloudFront's SPA fallback masks 404s**              | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                 |
