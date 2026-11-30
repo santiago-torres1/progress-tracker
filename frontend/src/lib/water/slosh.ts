@@ -562,6 +562,8 @@ export class Slosh {
   /** The glass's own acceleration, px/s² IN THIS GLASS'S UNITS, x right and y UP, after `strength`. */
   private ax = 0;
   private ay = 0;
+  /** The last drive as the hand made it, in g at `METRES_PER_PX` and before `strength`. */
+  private handValue = 0;
   /** Effective gravity the modes saw last step, px/s². Read by the bench and the tests. */
   private gEff: number;
 
@@ -683,6 +685,14 @@ export class Slosh {
   }
 
   /**
+   * How hard the glass was last moved, in g: the drive as the hand made it, at the drive scale and
+   * before `strength` — so the water feels `hand × strength`. For the bench and the tests.
+   */
+  get hand(): number {
+    return this.handValue;
+  }
+
+  /**
    * Water that is not in the body right now, px²: the droplets and the wall sheets. The body is
    * the level less this, so body plus this is the level, always.
    */
@@ -744,6 +754,7 @@ export class Slosh {
     const y = Number.isFinite(ay) ? ay : 0;
     this.ax = x * toGlass;
     this.ay = y * toGlass;
+    this.handValue = (Math.hypot(x, y) * METRES_PER_PX) / GRAVITY;
     if (
       Math.abs(x) * this.strengthValue > DRIVE_QUIET ||
       Math.abs(y) * this.strengthValue > DRIVE_QUIET

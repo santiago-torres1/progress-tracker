@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { driverState, join, layoutCentre, wake } from './driver';
+import { driverState, join, layoutCentre, translationIn, wake } from './driver';
 import { CARRY_S } from './motion';
 
 /** Runs the loop for a handful of frames, since jsdom's rAF is a timer. */
@@ -259,6 +259,218 @@ describe('the water driver', () => {
       Object.defineProperty(child, 'offsetHeight', { get: () => 150 });
       Object.defineProperty(child, 'offsetParent', { get: () => parent });
       expect(layoutCentre(child)).toEqual({ x: 10 + 2 + 100 + 48, y: 20 + 3 + 50 + 75 });
+    });
+  });
+  /*
+   * Round five: a pointer drag is a transform on the cell's CARRIER (`useArrange`), and the water
+   * feels it. But a carrier is read through `getComputedStyle`, and a board of a hundred glasses
+   * must not ask a hundred times a frame for transforms that are not there.
+   */
+  describe('carriers', () => {
+    /** A glass at a fixed layout position, inside a carrier whose computed transform we set. */
+    function carried(layout = { left: 40 }): {
+      node: HTMLElement;
+      carrier: HTMLElement;
+      shift: { x: number; y: number };
+      reads: () => number;
+    } {
+      const carrier = document.createElement('div');
+      carrier.setAttribute('data-carrier', '');
+      document.body.appendChild(carrier);
+      const node = element(0);
+      carrier.appendChild(node);
+      Object.defineProperty(node, 'offsetLeft', { get: () => layout.left });
+      for (const [key, value] of [
+        ['offsetTop', 60],
+        ['offsetWidth', 96],
+        ['offsetHeight', 150],
+      ] as const) {
+        Object.defineProperty(node, key, { get: () => value });
+      }
+      Object.defineProperty(node, 'offsetParent', { get: () => null });
+      const shift = { x: 0, y: 0 };
+      let count = 0;
+      const original = window.getComputedStyle.bind(window);
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => {
+        if (target !== carrier) return original(target, pseudo);
+        count += 1;
+        return {
+          transform: `matrix(1, 0, 0, 1, ${String(shift.x)}, ${String(shift.y)})`,
+        } as CSSStyleDeclaration;
+      });
+      return { node, carrier, shift, reads: () => count };
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(document, 'getAnimations');
+    });
+
+    it('reads the translation off a computed transform, and nothing off none', () => {
+      expect(translationIn('matrix(1, 0, 0, 1, 12.5, -3)')).toEqual({ x: 12.5, y: -3 });
+      expect(translationIn('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 0, 1)')).toEqual({
+        x: 7,
+        y: 8,
+      });
+      expect(translationIn('none')).toEqual({ x: 0, y: 0 });
+      expect(translationIn('')).toEqual({ x: 0, y: 0 });
+    });
+
+    it('feels a carrier following the pointer, in both axes', async () => {
+      const { node, carrier, shift } = carried();
+      const calls: [number, number][] = [];
+      const leave = join({
+        element: node,
+        carrier,
+        render: () => true,
+        accelerated: (ax, ay) => calls.push([ax, ay]),
+      });
+      await frames(3);
+      expect(calls.every(([ax, ay]) => ax === 0 && ay === 0)).toBe(true);
+
+      // The pointer takes it right and down: an inline transform, as `useArrange` writes it.
+      calls.length = 0;
+      for (let i = 1; i <= 4; i += 1) {
+        shift.x = 20 * i;
+        shift.y = 10 * i;
+        carrier.style.transform = `translate(${String(shift.x)}px, ${String(shift.y)}px)`;
+        await frames(1);
+      }
+      expect(Math.max(...calls.map(([ax]) => ax))).toBeGreaterThan(0);
+      // Layout y points down and the water's y points up: carried down, it feels the glass go down.
+      expect(Math.min(...calls.map(([, ay]) => ay))).toBeLessThan(0);
+      leave();
+      await frames(1);
+    });
+
+    /*
+     * The board reorders under a carried glass, and `useArrange` moves the carrier's transform the
+     * other way by exactly as much, so it stays under the pointer. Layout plus transform never
+     * moved: the water must not feel the reorder as a throw.
+     */
+    it('does not feel a reorder that the carrier absorbs', async () => {
+      const layout = { left: 40 };
+      const { node, carrier, shift } = carried(layout);
+      const calls: [number, number][] = [];
+      shift.x = 30;
+      carrier.style.transform = 'translate(30px, 0px)';
+      const leave = join({
+        element: node,
+        carrier,
+        render: () => true,
+        accelerated: (ax, ay) => calls.push([ax, ay]),
+      });
+      await frames(3);
+      calls.length = 0;
+      layout.left = 40 + 179;
+      shift.x = 30 - 179;
+      carrier.style.transform = `translate(${String(shift.x)}px, 0px)`;
+      await frames(4);
+      expect(calls.every(([ax, ay]) => Math.abs(ax) < 1e-6 && Math.abs(ay) < 1e-6)).toBe(true);
+      leave();
+      await frames(1);
+    });
+
+    it('feels a slide while it runs, from the animation alone', async () => {
+      const { node, carrier, shift, reads } = carried();
+      const running: { effect: { target: Element } }[] = [];
+      Object.defineProperty(document, 'getAnimations', {
+        configurable: true,
+        value: () => running,
+      });
+      const calls: number[] = [];
+      const leave = join({
+        element: node,
+        carrier,
+        render: () => true,
+        accelerated: (ax) => calls.push(ax),
+      });
+      await frames(3);
+      expect(reads()).toBe(0);
+
+      // FLIP: the layout has already moved; the animation starts where the glass was drawn.
+      running.push({ effect: { target: carrier } });
+      for (const x of [-120, -60, -20, 0]) {
+        shift.x = x;
+        await frames(1);
+      }
+      expect(reads()).toBeGreaterThan(0);
+      expect(calls.some((ax) => ax > 0)).toBe(true);
+
+      // Finished: no animation, no inline transform, and it is not read again.
+      running.length = 0;
+      const after = reads();
+      await frames(3);
+      expect(reads()).toBe(after);
+      leave();
+      await frames(1);
+    });
+
+    it('never reads a carrier that is not moving, however long the loop runs', async () => {
+      const { node, carrier, reads } = carried();
+      Object.defineProperty(document, 'getAnimations', { configurable: true, value: () => [] });
+      const before = driverState().styleReads;
+      // Something on the board keeps the loop running: a pour, say.
+      const leave = join({ element: node, carrier, render: () => true, accelerated: () => 0 });
+      await frames(8);
+      expect(driverState().running).toBe(true);
+      expect(reads()).toBe(0);
+      expect(driverState().styleReads).toBe(before);
+      leave();
+      await frames(1);
+    });
+
+    it('keeps the loop running while a carrier moves, and lets it sleep once it has stopped', async () => {
+      const { node, carrier, shift } = carried();
+      const leave = join({ element: node, carrier, render: () => false, accelerated: () => 0 });
+      await frames(3);
+      expect(driverState().running).toBe(false);
+
+      // Picked up: the press wakes the loop, and the drag is on the carrier.
+      window.dispatchEvent(new Event('pointerdown'));
+      shift.x = 50;
+      carrier.style.transform = 'translate(50px, 0px)';
+      window.dispatchEvent(new Event('pointerup'));
+      await frames(6);
+      // The pointer is up, the water is still, but the carrier is still carried: running.
+      expect(driverState().running).toBe(true);
+
+      shift.x = 0;
+      carrier.style.transform = '';
+      for (let i = 0; i < 150 && driverState().running; i += 1) await frames(1);
+      expect(driverState().running).toBe(false);
+      leave();
+    });
+  });
+
+  describe('pressing', () => {
+    it('wakes on a pointer moving with a button down, though it never heard the press', async () => {
+      const leave = join({ element: element(), render: () => false });
+      await frames(3);
+      expect(driverState().running).toBe(false);
+
+      window.dispatchEvent(new MouseEvent('pointermove', { buttons: 1 }));
+      expect(driverState()).toMatchObject({ running: true, touching: true });
+
+      // Moving with every button up: it was let go somewhere that did not say so.
+      window.dispatchEvent(new MouseEvent('pointermove', { buttons: 0 }));
+      expect(driverState().touching).toBe(false);
+      await frames(3);
+      expect(driverState().running).toBe(false);
+      leave();
+    });
+
+    it('lets go of a press when the window loses focus, so the loop can sleep', async () => {
+      const leave = join({ element: element(), render: () => false });
+      window.dispatchEvent(new Event('pointerdown'));
+      await frames(3);
+      expect(driverState().running).toBe(true);
+
+      window.dispatchEvent(new Event('blur'));
+      expect(driverState().touching).toBe(false);
+      await frames(3);
+      expect(driverState().running).toBe(false);
+      leave();
     });
   });
 });

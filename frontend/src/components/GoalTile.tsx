@@ -143,6 +143,10 @@ export function GoalTile({
   // A control inside the tile means the tile cannot itself be a button. The whole-glass target
   // becomes a transparent overlay instead, laid over the glass and the label. The controls sit above
   // that overlay (see `.goal-tile__actions`), so tapping the glass or its name still opens the goal.
+  //
+  // `data-tile-open` marks it as the glass rather than as one of its controls: on a board that can be
+  // rearranged, a press here may also pick the glass up (`useArrange`), where a press on the tick
+  // never does.
   if (action !== undefined) {
     return (
       <div className={className} data-area={goal.area?.slug} style={style}>
@@ -152,6 +156,7 @@ export function GoalTile({
             className="goal-tile__open"
             type="button"
             aria-label={goal.title}
+            data-tile-open=""
             onClick={handleClick}
           />
         )}

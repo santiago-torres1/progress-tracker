@@ -11,7 +11,7 @@
  * things off.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AreaKey } from '../components/AreaKey';
 import { EmptyState } from '../components/EmptyState';
 import { GoalAction } from '../components/GoalAction';
@@ -35,6 +35,7 @@ import {
 } from '../lib/api';
 import { areasInUse } from '../lib/areas';
 import {
+  arrivalNote,
   dashboardHeadline,
   expiryNote,
   failureCopy,
@@ -73,6 +74,48 @@ type Overlay =
 
 const NO_ENTRIES: readonly CalendarEntry[] = [];
 
+/**
+ * A goal that has just been made, on its way to the board.
+ *
+ * An object rather than an id, so that making the same goal twice is two arrivals: the board greets
+ * each one once (see `greeted`), by identity.
+ */
+interface Arrival {
+  goalId: string;
+  /** What the board's status line says about it. */
+  note: string;
+}
+
+/**
+ * How long a new glass's cell carries `data-arrived`, ms: long enough for design to greet it with
+ * something, short enough that it is gone before anybody could mistake it for a state.
+ */
+const ARRIVAL_MARK_MS = 2000;
+
+/*
+ * Where the new glass is, in the canvas the board renders. These are GoalCanvas's cell and GoalTile's
+ * open target, by their own class names: the board has no other handle on them, and the open target
+ * is what a person would press next — focus goes there.
+ */
+const CELL_SELECTOR = '.goal-canvas__cell';
+const OPEN_SELECTOR = '.goal-tile__open';
+
+/** Widened because the DOM types say `matchMedia` is always there, and in jsdom it is not. */
+function lessMotion(): boolean {
+  const ask = (globalThis as { matchMedia?: (query: string) => MediaQueryList }).matchMedia;
+  return ask?.('(prefers-reduced-motion: reduce)').matches === true;
+}
+
+/** Scrolls an element in only if it is not already in view; jsdom has no `scrollIntoView`. */
+function bringIntoView(element: HTMLElement): void {
+  if (!('scrollIntoView' in element)) return;
+  element.scrollIntoView({
+    block: 'nearest',
+    inline: 'nearest',
+    behavior: lessMotion() ? 'auto' : 'smooth',
+  });
+}
+
 export function Dashboard({ now, onOpenArchive }: DashboardProps) {
   const { call, profile } = useAppSession();
   const todayIso = isoDateIn(now, profile.timeZone);
@@ -93,6 +136,16 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
   const [composerNotice, setComposerNotice] = useState<StatusCopy | null>(null);
   const [recurrenceMessage, setRecurrenceMessage] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
+  const [arrival, setArrival] = useState<Arrival | null>(null);
+
+  const sectionRef = useRef<HTMLElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  /** The last arrival the board has greeted, so it is greeted once however often the board renders. */
+  const greeted = useRef<Arrival | null>(null);
+  /** The cell currently marked `data-arrived`, and the timer that unmarks it. */
+  const arrivalMark = useRef<{ cell: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(
+    null,
+  );
 
   const from = toIsoDate(addDays(now, -HISTORY_DAYS));
   const to = toIsoDate(addDays(now, HISTORY_DAYS));
@@ -207,6 +260,54 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
     );
   }, [requested, setParams]);
 
+  /*
+   * A new goal lands on the board, with the others — not in its own edit panel, which read as being
+   * handed more work at the moment of having made something.
+   *
+   * The composer has just been swapped for the board, and the control that had focus went with it,
+   * so this brings the new glass into view (scrolled only if it is off screen), puts focus on its open
+   * target, and marks its cell `data-arrived` for a moment for design to greet. A layout effect, so
+   * focus moves before the board is painted and never rests on <body> in between.
+   */
+  useLayoutEffect(() => {
+    if (arrival === null || greeted.current === arrival || overlay.kind !== 'none') return;
+    const section = sectionRef.current;
+    if (section === null) return;
+    greeted.current = arrival;
+
+    const index = board.goals.findIndex((goal) => goal.id === arrival.goalId);
+    const cell =
+      index < 0 ? undefined : section.querySelectorAll<HTMLElement>(CELL_SELECTOR)[index];
+    if (cell !== undefined) {
+      bringIntoView(cell);
+
+      const previous = arrivalMark.current;
+      if (previous !== null) {
+        clearTimeout(previous.timer);
+        previous.cell.removeAttribute('data-arrived');
+      }
+      cell.setAttribute('data-arrived', '');
+      const timer = setTimeout(() => {
+        cell.removeAttribute('data-arrived');
+        arrivalMark.current = null;
+      }, ARRIVAL_MARK_MS);
+      arrivalMark.current = { cell, timer };
+    }
+
+    // Its own glass if it can be found; failing that the button that made it, never nowhere.
+    const target = cell?.querySelector<HTMLElement>(OPEN_SELECTOR) ?? addRef.current;
+    target?.focus({ preventScroll: true });
+  }, [arrival, overlay.kind, board.goals]);
+
+  useEffect(
+    () => () => {
+      const mark = arrivalMark.current;
+      if (mark !== null) clearTimeout(mark.timer);
+      arrivalMark.current = null;
+    },
+    [],
+  );
+
   // A plain function, not a memoized one: nothing depends on its identity, and wrapping it would
   // only be a promise about stability that the React Compiler would have to verify.
   function close(): void {
@@ -214,6 +315,7 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
     setComposerNotice(null);
     setRecurrenceMessage(null);
     setSavedRecurrence(null);
+    setArrival(null);
     board.dismissNotice();
   }
 
@@ -228,8 +330,11 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
       setComposerNotice(failureCopy(result));
       return;
     }
-    board.add(result.data.goal);
-    setOverlay({ kind: 'detail', goalId: result.data.goal.id });
+    const goal = result.data.goal;
+    board.add(goal);
+    // Back to the board, where the new glass stands with the others (see the effect above).
+    close();
+    setArrival({ goalId: goal.id, note: arrivalNote(goal.title) });
   }
 
   async function handleRecurrence(goal: GoalSummary, input: RecurrenceInput): Promise<void> {
@@ -258,6 +363,7 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
     setOverlay({ kind: 'none' });
     setComposerNotice(null);
     board.dismissNotice();
+    setArrival(null);
     setRecurrenceMessage(occurrenceSummary(result.data.occurrences));
   }
 
@@ -430,8 +536,11 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
   const key = areas.state.kind === 'ok' ? areasInUse(areas.state.data.areas, board.goals) : [];
   const todayEntries = stillToCome(entries, todayIso, now);
 
+  // What the last thing that brought the person back to the board did: a new goal, or saved days.
+  const said = arrival?.note ?? recurrenceMessage;
+
   return (
-    <section className="dashboard" aria-label={SECTION_LABEL}>
+    <section className="dashboard" aria-label={SECTION_LABEL} ref={sectionRef}>
       <header className="dashboard__head">
         <h2 className="dashboard__headline">{headline.title}</h2>
         <p className="dashboard__detail">{headline.detail}</p>
@@ -440,6 +549,7 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
           <button
             className="dashboard__add"
             type="button"
+            ref={addRef}
             onClick={() => {
               setOverlay({ kind: 'compose' });
             }}
@@ -463,15 +573,16 @@ export function Dashboard({ now, onOpenArchive }: DashboardProps) {
       )}
 
       {/*
-        What the last save did, said on the board the person was returned to.
+        What the last save did, said on the board the person was returned to — the days a repeat
+        rule set, or the goal that was just made.
 
         Not a `StatusNote`: that component knows "loading" and "failure", and this is neither —
         borrowing the failure line for a confirmation would put the one piece of styling this
         product does not have around a piece of good news.
       */}
-      {overlay.kind === 'none' && recurrenceMessage !== null && (
+      {overlay.kind === 'none' && said !== null && (
         <p className="dashboard__said" role="status">
-          {recurrenceMessage}
+          {said}
         </p>
       )}
 

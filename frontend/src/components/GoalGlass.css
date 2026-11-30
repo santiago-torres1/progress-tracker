@@ -22,7 +22,10 @@
   display: block;
   flex: none;
   pointer-events: none;
-  transition: transform var(--mo-slow) var(--ease-out);
+  /* A lift and the shadow under a carried glass come and go with it (GoalCanvas.css). */
+  transition:
+    transform var(--mo-slow) var(--ease-out),
+    filter var(--mo-slow) var(--ease-out);
 }
 
 /* A full glass goes one step deeper, and holds still. */

@@ -27,15 +27,26 @@
  *     `translateY(-2px)`, pressed by `scale(0.988)` — all transforms, all decoration, and none of
  *     them is the glass being moved. Measured from the client rect, the lift read as a 2 px jump
  *     upward, and every scroll of the page read as every glass being thrown vertically.
- *   - A drag on the board IS a layout change today: `useArrange` reorders the grid, so a dragged
- *     tile jumps from cell to cell. Differenced, a jump is an infinite acceleration, so the glass is
- *     CARRIED there by `Carry` (motion.ts), as a hand would carry it, and the water feels the hand.
- *   - Should a drag ever be a transform that follows the pointer, put that transform on its own
- *     element — the cell, a wrapper — and hand it in as `carrier`: its translation is added to the
- *     layout position, and the decoration stays on the tile, where it is ignored.
+ *   - A keyboard move IS a layout change: `useArrange` reorders the grid, so the tile jumps from
+ *     cell to cell. Differenced, a jump is an infinite acceleration, so the glass is CARRIED there
+ *     by `Carry` (motion.ts), as a hand would carry it, and the water feels the hand.
+ *   - A pointer drag is a TRANSFORM, on the CARRIER (round five): one element per cell,
+ *     `[data-carrier]`, that `useArrange` translates to follow the pointer and slides — it and its
+ *     neighbours — into place with the Web Animations API. A glass hands its carrier in, and the
+ *     carrier's translation is added to the layout position. Every reorder under a carried glass
+ *     moves its layout one way and its transform the other by the same amount, so the sum — what
+ *     the water feels — never jumps. Decoration (the lift, the scale) is on the glass inside the
+ *     carrier, where it is ignored.
+ *
+ * READING A CARRIER IS NOT FREE, so an idle one is never read. Its transform is only asked for
+ * (`getComputedStyle`) while it can be moving: while it has an inline transform — which is the
+ * pointer — or while an animation is running on it — which is a slide. Both are known without a
+ * style read: the inline transform is the element's own attribute, and the animations are one
+ * `document.getAnimations()` per frame for the whole board. A board of a hundred glasses, one of
+ * them pouring, asks for one computed style a frame: none.
  */
 
-import { Carry } from './motion';
+import { CARRIED_GAIN, CARRY_S, Carry, FOLLOW_S, SLIDE_S } from './motion';
 
 export interface Glass {
   /** The element whose movement sloshes the water: where the liquid is drawn. */
@@ -52,7 +63,8 @@ export interface Glass {
   accelerated?(ax: number, ay: number): void;
   /**
    * An element whose transform IS motion — a drag that follows the pointer by translating it — so
-   * its translation counts. Decoration (lift, hover, press) must not be on it.
+   * its translation counts. Decoration (lift, hover, press) must not be on it. Read only while it
+   * has an inline transform or a running animation (see the note at the top).
    */
   carrier?: HTMLElement;
 }
@@ -64,7 +76,7 @@ interface Entry {
 }
 
 /** What the last frame cost, for the bench: ms reading, ms drawing, and how many glasses. */
-const last = { readMs: 0, drawMs: 0, glasses: 0, moving: 0 };
+const last = { readMs: 0, drawMs: 0, glasses: 0, moving: 0, carriersRead: 0, awake: false };
 
 const entries = new Set<Entry>();
 const byGlass = new WeakMap<Glass, Entry>();
@@ -84,6 +96,19 @@ function onPointerDown(): void {
   wake();
 }
 
+/**
+ * A pointer moving with a button down is a press — even one whose `pointerdown` this never heard,
+ * because the board mounted under it. Moving with every button up, it was released somewhere that
+ * did not say so (outside the window), and a press that is never let go would keep the loop running
+ * over still water for the rest of the session.
+ */
+function onPointerMove(event: PointerEvent): void {
+  const pressed = event.buttons > 0;
+  if (pressed === touching) return;
+  touching = pressed;
+  if (pressed) wake();
+}
+
 /** Keyboard rearranging is the real way to move a tile; a key wakes the loop so it can measure. */
 function onKeyDown(): void {
   wake();
@@ -99,6 +124,11 @@ function onPointerUp(): void {
   // Not stopped here: whatever the drag started is still moving, and the loop winds itself down.
 }
 
+/** A window that has lost focus hears no `pointerup`: whatever was pressed has been let go. */
+function onBlur(): void {
+  touching = false;
+}
+
 function listen(): void {
   if (listening) return;
   listening = true;
@@ -106,10 +136,12 @@ function listen(): void {
   // from hearing it by a handler further in that stops the event.
   const options = { capture: true, passive: true } as const;
   window.addEventListener('pointerdown', onPointerDown, options);
+  window.addEventListener('pointermove', onPointerMove, options);
   window.addEventListener('pointerup', onPointerUp, options);
   window.addEventListener('pointercancel', onPointerUp, options);
   window.addEventListener('keydown', onKeyDown, options);
   window.addEventListener('scroll', onScroll, options);
+  window.addEventListener('blur', onBlur, options);
 }
 
 function unlisten(): void {
@@ -118,10 +150,12 @@ function unlisten(): void {
   touching = false;
   const options = { capture: true } as const;
   window.removeEventListener('pointerdown', onPointerDown, options);
+  window.removeEventListener('pointermove', onPointerMove, options);
   window.removeEventListener('pointerup', onPointerUp, options);
   window.removeEventListener('pointercancel', onPointerUp, options);
   window.removeEventListener('keydown', onKeyDown, options);
   window.removeEventListener('scroll', onScroll, options);
+  window.removeEventListener('blur', onBlur, options);
 }
 
 /**
@@ -154,16 +188,60 @@ export function layoutCentre(
   return { x, y };
 }
 
-/** The translation part of an element's computed transform, px. None where it cannot be read. */
-function translationOf(element: HTMLElement): { x: number; y: number } {
-  const transform = getComputedStyle(element).transform;
-  const Matrix = (globalThis as { DOMMatrixReadOnly?: typeof DOMMatrixReadOnly }).DOMMatrixReadOnly;
-  if (transform === '' || transform === 'none' || Matrix === undefined) return { x: 0, y: 0 };
-  const matrix = new Matrix(transform);
-  return { x: matrix.m41, y: matrix.m42 };
+/**
+ * The translation part of an element's computed transform, px; none where there is none.
+ *
+ * Read off the string rather than through `DOMMatrixReadOnly`: a computed transform is always
+ * `none`, `matrix(a, b, c, d, e, f)` or `matrix3d(…16…)`, and the translation is two of those
+ * numbers — the 5th and 6th, or the 13th and 14th. No object is built, and it works where there is
+ * no DOMMatrix (jsdom).
+ */
+export function translationOf(element: HTMLElement): { x: number; y: number } {
+  return translationIn(getComputedStyle(element).transform);
 }
 
-/** The bench has the loop: nothing runs but `frameForBench`. Never set outside `lab.html`. */
+export function translationIn(transform: string): { x: number; y: number } {
+  const open = transform.indexOf('(');
+  if (open < 0) return { x: 0, y: 0 };
+  const values = transform.slice(open + 1, -1).split(',');
+  const at = transform.startsWith('matrix3d') ? 12 : 4;
+  const x = Number.parseFloat(values[at] ?? '');
+  const y = Number.parseFloat(values[at + 1] ?? '');
+  return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
+}
+
+/**
+ * The elements something is animating right now — CSS transitions and animations as well as
+ * scripted ones — once for the whole board. Null where there is no Web Animations API (jsdom).
+ */
+function animatedElements(): Set<Element> | null {
+  const doc = document as { getAnimations?: () => Animation[] };
+  if (doc.getAnimations === undefined) return null;
+  const targets = new Set<Element>();
+  for (const animation of doc.getAnimations()) {
+    const effect = animation.effect;
+    const target: unknown = effect !== null && 'target' in effect ? effect.target : null;
+    if (target instanceof Element) targets.add(target);
+  }
+  return targets;
+}
+
+/**
+ * Is this carrier moving — following a pointer (an inline transform) or sliding (an animation)?
+ * Answered without a style read, which is the point: an idle carrier costs one attribute check.
+ */
+function carrierMoving(carrier: HTMLElement, animated: Set<Element> | null): boolean {
+  return carrier.style.transform !== '' || animated?.has(carrier) === true;
+}
+
+/** How many computed styles the loop has asked for, ever. For the tests: an idle board asks none. */
+let styleReads = 0;
+
+/**
+ * The bench has the loop: nothing runs but `frameForBench`. Set only by pages the production build
+ * does not include — `lab.html`, and the gallery's `?clock=stepped` — and `benchOnly.test.ts` fails
+ * if anything else imports either hook.
+ */
 let heldForBench = false;
 
 function tick(now: number): void {
@@ -179,24 +257,45 @@ function tick(now: number): void {
   const started = performance.now();
   const work: { glass: Glass; onScreen: boolean }[] = [];
   let carrying = false;
+  let carriersRead = 0;
+  let animated: Set<Element> | null | undefined;
   for (const entry of entries) {
     const box = entry.glass.element.getBoundingClientRect();
-    if (entry.carry !== null && entry.glass.accelerated !== undefined) {
-      const at = layoutCentre(entry.glass.element, entry.glass.carrier);
+    const { carry, glass } = entry;
+    if (carry !== null && glass.accelerated !== undefined) {
+      let carrier: HTMLElement | undefined;
+      if (glass.carrier !== undefined) {
+        // Asked for once a frame, and only on a board whose glasses have carriers; after the first
+        // layout read, so it finds the style already up to date.
+        if (animated === undefined) animated = animatedElements();
+        if (carrierMoving(glass.carrier, animated)) {
+          carrier = glass.carrier;
+          carriersRead += 1;
+          // A moving carrier keeps the loop alive even where the hand has caught up for a moment.
+          carrying = true;
+        }
+      }
+      // On the pointer: the quick hand, and the carried gain. Sliding: the slow one. A jump: the
+      // steady one.
+      const following = carrier !== undefined && carrier.style.transform !== '';
+      carry.pace(following ? FOLLOW_S : carrier !== undefined ? SLIDE_S : CARRY_S);
+      const gain = following ? CARRIED_GAIN : 1;
+      const at = layoutCentre(glass.element, carrier);
       // y UP for the water; layout y points down.
-      const { ax, ay } = entry.carry.feed(at.x, -at.y, elapsed / 1000);
-      entry.glass.accelerated(ax, ay);
-      if (!entry.carry.still) carrying = true;
+      const { ax, ay } = carry.feed(at.x, -at.y, elapsed / 1000);
+      glass.accelerated(ax * gain, ay * gain);
+      if (!carry.still) carrying = true;
     }
 
-    // Judged from the drawn box, which a transform does move: what matters here is what is seen. A tile nobody can see needs no waves, and asking
-    // for a second rectangle to find that out would cost more than the drawing does.
+    // Judged from the drawn box, which a transform does move: what matters here is what is seen.
+    // A tile nobody can see needs no waves, and asking for a second rectangle to find that out
+    // would cost more than the drawing does.
     const onScreen =
       box.bottom > 0 &&
       box.top < window.innerHeight &&
       box.right > 0 &&
       box.left < window.innerWidth;
-    work.push({ glass: entry.glass, onScreen });
+    work.push({ glass, onScreen });
   }
 
   // Phase 2: write.
@@ -219,10 +318,13 @@ function tick(now: number): void {
   last.drawMs = performance.now() - read;
   last.glasses = work.length;
   last.moving = moving;
+  last.carriersRead = carriersRead;
+  styleReads += carriersRead;
 
   // A hand still carrying a glass somewhere keeps the loop alive: it is about to slosh.
   // Held for the bench, nothing is scheduled: `frameForBench` takes the next frame itself.
-  if ((anyMoving || touching || carrying) && entries.size > 0) {
+  last.awake = (anyMoving || touching || carrying) && entries.size > 0;
+  if (last.awake) {
     if (!heldForBench) frame = requestAnimationFrame(tick);
   } else {
     frame = null;
@@ -261,9 +363,17 @@ export function join(glass: Glass): () => void {
   };
 }
 
-/** For the tests: how many glasses the loop is carrying, and whether it is running. */
-export function driverState(): { glasses: number; running: boolean; touching: boolean } {
-  return { glasses: entries.size, running: frame !== null, touching };
+/**
+ * For the tests: how many glasses the loop is carrying, whether it is running, whether it thinks a
+ * pointer is down, and how many carriers' computed styles it has ever read.
+ */
+export function driverState(): {
+  glasses: number;
+  running: boolean;
+  touching: boolean;
+  styleReads: number;
+} {
+  return { glasses: entries.size, running: frame !== null, touching, styleReads };
 }
 
 /**
@@ -276,6 +386,9 @@ export function frameForBench(now: number): {
   drawMs: number;
   glasses: number;
   moving: number;
+  carriersRead: number;
+  /** Whether the loop would have asked for another frame: false is the board going to sleep. */
+  awake: boolean;
 } {
   if (frame !== null) cancelAnimationFrame(frame);
   frame = null;

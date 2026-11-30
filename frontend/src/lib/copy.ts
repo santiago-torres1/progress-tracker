@@ -317,6 +317,18 @@ export function expiryNote(expiresAt: string | null): string | null {
 }
 
 /**
+ * What the board's status line says when a goal has just been made and its glass is up with the
+ * rest. Screen readers hear it; it is also shown.
+ *
+ * Three things it does not say. Not "shelf": the shelf is "My full glasses", where finished goals
+ * go. Not "with the others": the first goal anybody makes has none. And not well done — making a
+ * goal is putting a glass out to fill, not something to be congratulated for.
+ */
+export function arrivalNote(title: string): string {
+  return `${title} is on the board now.`;
+}
+
+/**
  * What a repeat-rule change did to the timeline, in a sentence.
  *
  * `{removed: 26, created: 26}` is the API's answer and it is not a thing to put on screen. The
