@@ -139,6 +139,33 @@ describe('createAuthStore — a first visit', () => {
     expect(auth.getState()).toEqual({ status: 'unavailable', reason: 'not_configured' });
   });
 
+  /*
+   * A secret Supabase key built into the bundle by mistake. It is read from the real build-time
+   * env, the way the app reads it, and must end where a missing key ends: nothing sent anywhere,
+   * and a returning visitor's stored session left exactly where it was, so the board is still
+   * theirs once a corrected build ships.
+   */
+  it('treats a build given a secret key as one given no key, and sends nothing', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://project.supabase.co');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'sb_secret_fake-secret-key-never-ship');
+    const fetchSpy = vi
+      .fn<typeof fetch>()
+      .mockImplementation(() => Promise.resolve(new Response('{}', { status: 500 })));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const returning = store(session({ expiresAt: NOW_SECONDS - 60 }));
+      const auth = createAuthStore({ store: returning, now: () => NOW_MS });
+
+      expect(await auth.getToken()).toBeNull();
+      expect(auth.getState()).toEqual({ status: 'unavailable', reason: 'not_configured' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(returning.held).toEqual(session({ expiresAt: NOW_SECONDS - 60 }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('reports each way sign-in can fail with its own reason', async () => {
     for (const reason of ['disabled', 'rate_limited', 'network', 'upstream'] as const) {
       const auth = build(
