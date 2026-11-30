@@ -43,10 +43,13 @@ days, one repeat rule saved once, and water that moves like water.
 (`v0.4.1-alpha`).** A name and a mark, every word rewritten by somebody with a voice, a front door
 for people who have never seen it, and light in the water.
 
-**Current work, for the next minor release: the tiles become glasses, and the water is replaced**
-(branch `feat/glass-water`). Every goal is a glass standing on a shelf with its words underneath;
-nothing is written on the water any more. The water is a new model — a modal slosh that breaks
-into droplets on violent moments — chosen on the bench as an 8 cm drinking glass at strength 0.5.
+**On `main`, unreleased, for `0.5.0-alpha`: the tiles become glasses, and the water is
+replaced.** Every goal is a glass standing on a shelf with its words underneath; nothing is
+written on the water any more. The water is a new model — a modal slosh that breaks into droplets
+on violent moments — chosen on the bench as an 8 cm drinking glass at strength 0.5. Since then: a
+new logo (teal water, `--logo-*`), the front door pours that same glass, and a dragged glass
+follows the hand with its water moving. Before the release: the security items in the README's
+"Known limitations", which are the pre-`0.5.0` checklist.
 
 **Product rules that the code must not quietly break:**
 
@@ -327,7 +330,15 @@ that is what found all three defects; the gallery's `?measure=1` adds one for ev
 
 Headless Chrome here never lays out narrower than 500px, so a 390px window is a cropped 500px page.
 The gallery's `?phone=1` puts every case in a real 390px stage instead. `--force-prefers-reduced-motion`
-shows the still liquid that reduced-motion readers see.
+shows the still liquid that reduced-motion readers see. `--blink-settings=preferredColorScheme=0`
+(dark) or `=1` (light) forces the theme.
+
+For a whole page at a true viewport, `?frame=WxH` puts it in an iframe that size — a real 375px
+phone included — and `?bare=welcome` renders the front door alone. **Virtual time barely runs
+animation frames**, so a screenshot "at 2 s" of moving water shows the first frame or two; the
+gallery's `?clock=stepped` steps the water at 60 Hz so a picture at time T is the model at T. The
+water bench has its own: `lab.html?board=1&scene=drag|fling` drives the real board with scripted
+pointer events, frame by frame.
 
 **The glass and the water are two owners and one picture.** `components/GoalGlass.tsx` draws the
 glass as two SVG layers — the back (shadow, the room seen through it, the far rim, the still

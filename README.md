@@ -11,8 +11,9 @@ wherever the two disagree.
 
 ## Status
 
-**`0.4.1-alpha` is live.** Merging to `main` deploys automatically, and the deploy fails unless the
-live `GET /health` reports the commit that was pushed.
+**`0.4.1-alpha` is the latest release, and `main` is live ahead of it.** Merging to `main` deploys
+automatically, and the deploy fails unless the live `GET /health` reports the commit that was
+pushed.
 
 What a visitor can do today:
 
@@ -22,19 +23,68 @@ What a visitor can do today:
 - **Build a board.** Add goals from a catalogue of six per life area, or write your own. Goals are
   `habit` (a target and a gentler minimum per period), `measured` (a value toward a target) or
   `scheduled` (sessions). Six fixed life areas; colour always means area and is always named in text.
-- **Fill the glasses.** Tick a goal done, log a value, undo either in one tap. A goal's size on the
-  board is how important it is, and the board can be rearranged by drag or entirely by keyboard.
+- **Fill the glasses.** Every goal is a glass standing on a shelf, its words underneath. Tick a goal
+  done, log a value, undo either in one tap, and the water pours, sloshes and settles. A goal's size
+  on the board is how important it is. A glass is carried where you want it with a mouse or a
+  finger, with its water moving as it goes, or moved entirely by keyboard.
 - **Plan days.** Repeat rules put goals on a calendar; a single day can be taken off it. Editing a
   rule never rewrites days already lived.
 - **Four pages:** the board, the calendar, "My full glasses" (finished goals — a shelf, not a trophy
   cabinet) and a profile with plain facts, time zone and week start.
 
-**In progress on `feat/glass-water`, for the next minor release:** every tile becomes a glass
-standing on a shelf with its words underneath — nothing is written on the water any more — and the
-water is replaced by a sloshing model that breaks into droplets on violent moments, pours when a
-goal is ticked and settles to stillness.
+**On `main` since `0.4.1-alpha`, to be released as `0.5.0-alpha`:**
 
-Not built yet: Google/Apple Calendar sync, reminders and notifications, permanent accounts.
+- Every goal is a glass on a shelf; nothing is written on the water any more.
+- The water is a sloshing model that breaks into droplets on violent moments.
+- A new logo in the top bar, the browser tab and on a phone's home screen.
+- The front door pours the same glass.
+- Dragging follows the hand; highlights take each goal's area colour; a new goal lands on the
+  board instead of opening its edit panel.
+
+What is not built yet is under [Future features](#future-features).
+
+## Future features
+
+Not built yet, roughly in the order they are likely to arrive:
+
+- **Permanent accounts.** Turning an anonymous board into a real account (email or OAuth) keeping
+  every row. It comes before anything that puts the same person on a second device.
+- **Reminders and notifications** — encouraging, never guilt.
+- **Google and Apple Calendar sync.**
+- **Water that feels the phone move.** Tilt or shake a phone and the water in every glass answers.
+  This needs no native app: browsers give HTTPS pages the accelerometer as `DeviceMotionEvent`.
+  - **Permission.** Android Chrome provides it without asking. iOS Safari needs
+    `DeviceMotionEvent.requestPermission()` called from a tap, so the app needs a quiet moment to
+    ask — a switch on the profile page, or the first time a glass is picked up.
+  - **The model already takes it.** `Slosh.drive(ax, ay)` is fed the glass's own acceleration
+    today; the phone's would be a second source for every glass. A steady sideways part of gravity
+    gives a steadily sloped surface, so the water stays level with the world while the glass tilts
+    with the screen — which is what real water does.
+  - **What counts.** Side-to-side tilt and shakes, not the angle a phone is held at to read it.
+    Hard shakes (2–3 g) stay inside the existing droplet caps. Off for anyone who asked for less
+    motion.
+  - **Battery.** The sensor never reads zero, so a dead zone must keep the shared water loop asleep
+    while a phone rests in a hand. That threshold is measured on a real phone, not guessed.
+  - **Testing** needs HTTPS — the deployed site or a tunnel. The dev server over the local network
+    is plain HTTP, and browsers withhold motion from it.
+- **Native iOS and Android apps.** Capacitor would put the existing Vite build inside a native
+  shell, water unchanged, with no rewrite. The packaging is the easy part:
+  - **Permanent accounts first.** The app would mint its own anonymous account, so someone who uses
+    the website would open the app to an empty board, and an iOS storage purge would lose that
+    board for good.
+  - **iOS builds need macOS** (Xcode): a macOS GitHub Actions runner or a cloud build service. The
+    Apple Developer Program is $99 a year; Google Play is $25 once.
+  - **CORS.** The app's origin is `capacitor://localhost` (iOS) or `https://localhost` (Android).
+    The Function URL allows only CloudFront's, so `infra/main` widens and is applied — or the app
+    calls the API through Capacitor's native HTTP.
+  - **Apple rejects a website in a wrapper** (App Store guideline 4.2, minimum functionality).
+    Native reminders are the natural reason for an app to exist.
+  - **Two release trains.** The website goes live on merge; an app carries its own copy of the
+    frontend and waits for store review, unless a live-update service is added.
+  - **It changes the fixed stack** in [`CLAUDE.md`](CLAUDE.md), so it is the owner's decision.
+  - **A home-screen web app comes first.** The manifest and icons already let the site be added
+    to a home screen and open full-screen. A service worker would add offline loading and web push,
+    which iOS supports for home-screen web apps since 16.4.
 
 ## Architecture
 
@@ -151,7 +201,10 @@ Every push to `main` runs `.github/workflows/deploy.yml`, which re-runs all of C
 
 1. Authenticates to AWS with **GitHub OIDC** — a short-lived token exchanged for the IAM role in
    `infra/main/github_oidc.tf`. The role trusts only pushes to `main` of this repository.
-2. Builds and pushes the backend image to ECR, tagged with the commit SHA.
+2. Builds and pushes the backend image to ECR, tagged with the commit SHA. A release merge — one
+   that changes `backend/package.json`'s version — also tags it `v<version>`, and ECR keeps the
+   newest 100 of those so a release can be rolled back to (the recipe is in
+   [`CLAUDE.md`](CLAUDE.md), under the deploy contract). The Lambda always runs the SHA.
 3. Points the Lambda at the new image, sets its `SUPABASE_*` environment from GitHub secrets, then
    smoke-tests `GET /health` and **fails the deploy unless the live `commit` matches the pushed
    commit**.
@@ -265,14 +318,13 @@ Release are the record of what that version contains.
 
 Roughly in priority order:
 
-| Limitation                                            | Detail                                                                                                                                             |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **The service-role key is on the serving Lambda**     | Only the public `GET /health/db` probe uses it, but it bypasses RLS. Probing with the anon key would let it leave the Lambda entirely.             |
-| **The spend ceiling is not in Terraform**             | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages. |
-| **The Function URL is public at the AWS level**       | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.    |
-| **Images are tagged by commit SHA only**              | ECR keeps the 10 newest images, so the image behind an older release is eventually expired and cannot be rolled back to.                           |
-| **The 90-day expiry sweep must be scheduled by hand** | Nothing in the migrations schedules it; see [`supabase/README.md`](supabase/README.md).                                                            |
-| **`/health/db` calls Supabase on every request**      | It is public and unthrottled, so it can burn Supabase quota.                                                                                       |
-| **Supabase keys live in the Lambda's environment**    | Readable by anyone with AWS console access to the function. Move to SSM Parameter Store or Secrets Manager when the account has more users.        |
-| **No staging, no custom domain, single region**       | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                       |
-| **CloudFront's SPA fallback masks 404s**              | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                 |
+| Limitation                                              | Detail                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **The service-role key is on the serving Lambda**       | Only the public `GET /health/db` probe uses it, but it bypasses RLS. Probing with the anon key would let it leave the Lambda entirely.                                                                                                                     |
+| **The spend ceiling is not in Terraform**               | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages.                                                                                                         |
+| **The Function URL is public at the AWS level**         | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                            |
+| **Release images expire until `infra/main` is applied** | Release merges tag their image `v<version>`, but the ECR rule that keeps those images reaches AWS only through a `terraform apply`; until then the old keep-10 rule expires them like any other. `0.4.1-alpha` predates the tags and carries only its SHA. |
+| **`/health/db` calls Supabase on every request**        | It is public and unthrottled, so it can burn Supabase quota.                                                                                                                                                                                               |
+| **Supabase keys live in the Lambda's environment**      | Readable by anyone with AWS console access to the function. Move to SSM Parameter Store or Secrets Manager when the account has more users.                                                                                                                |
+| **No staging, no custom domain, single region**         | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                               |
+| **CloudFront's SPA fallback masks 404s**                | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                         |

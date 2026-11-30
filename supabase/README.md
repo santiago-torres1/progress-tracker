@@ -23,10 +23,10 @@ been applied; applying it is a human decision (see [Applying](#applying-the-migr
 | `migrations/20260917100400_session_expiry.sql`         | `delete_expired_anonymous_users()`                                   |
 | `migrations/20260917100500_session_rpc.sql`            | `begin_request()` — identity + quota + touch                         |
 | `migrations/20260918100000_goal_templates.sql`         | the goal catalogue, six per life area                                |
-| `migrations/20260918100100_write_state.sql`            | the two columns that make undo exact, one-per-day uniqueness          |
-| `migrations/20260918100200_write_rpcs.sql`             | the write functions behind completions, measurements and rules        |
+| `migrations/20260918100100_write_state.sql`            | the two columns that make undo exact, one-per-day uniqueness         |
+| `migrations/20260918100200_write_rpcs.sql`             | the write functions behind completions, measurements and rules       |
 | `migrations/20260923100000_session_overview.sql`       | `session_overview` — the profile page's facts                        |
-| `migrations/20260924100000_delete_occurrence.sql`      | `delete_occurrence()` — removing one day, and keeping it removed      |
+| `migrations/20260924100000_delete_occurrence.sql`      | `delete_occurrence()` — removing one day, and keeping it removed     |
 | `maintenance/`                                         | one-off cleanup scripts a human runs; never migrations               |
 | `tests/delete_occurrence.sql`                          | runnable assertions that a deleted day stays deleted                 |
 | `seed.sql`                                             | eight demo goals, local development only                             |
@@ -515,12 +515,13 @@ generated column is not even available as a compromise: generation expressions m
 in days, so writing it on every request would cost a row version, a WAL record and autovacuum work
 per request to record something nobody reads at that resolution.
 
-**Nothing schedules the sweep.** The recommendation is `pg_cron` inside Supabase rather than a
-scheduled GitHub Actions workflow: no credential to leak or rotate, no network path from GitHub
-into the database, and it cannot be silently disabled the way GitHub disables schedules on
-inactive repositories — which is exactly the failure that would quietly stop data being deleted
-while the app looks fine. The `cron.schedule` calls are written out at the bottom of
-`20260917100400_session_expiry.sql`.
+**`pg_cron` runs the sweep, on the hosted project since 2026-11-30** — no migration schedules it.
+Until that date nothing did: it shipped in `0.2.0-alpha` and sat uncalled for ten weeks. `pg_cron`
+inside Supabase rather than a scheduled GitHub Actions workflow: no credential to leak or rotate,
+no network path from GitHub into the database, and it cannot be silently disabled the way GitHub
+disables schedules on inactive repositories — which is exactly the failure that would quietly stop
+data being deleted while the app looks fine. The block that enabled it is under
+[Applying the migrations](#applying-the-migrations).
 
 ### Limits live in the database
 
@@ -1008,8 +1009,33 @@ Without the CLI, paste the unapplied migration files into the SQL editor **in fi
 
 Two things `db push` cannot do, and should not:
 
-- **Enable the expiry schedule.** `pg_cron` and the two `cron.schedule` calls at the bottom of
-  `20260917100400_session_expiry.sql` are a deliberate, one-off act.
+- **Enable the expiry schedule** — a deliberate, one-off act per project. Done on the hosted
+  project on 2026-11-30; a new project needs it again. Run it in the SQL editor:
+
+  ```sql
+  -- What the first run will delete, before anything is switched on.
+  select count(*) filter (where last_seen_at < now() - public.anonymous_retention()) as expired_now,
+         min(last_seen_at) as oldest_visit
+  from public.users
+  where is_anonymous;
+
+  create extension if not exists pg_cron with schema pg_catalog;
+  select cron.schedule('expire-anonymous-accounts', '17 3 * * *',
+    $job$ select public.delete_expired_anonymous_users(); $job$);
+  select cron.schedule('sweep-rate-limits', '47 3 * * *',
+    $job$ select public.delete_expired_rate_limits(); $job$);
+
+  select jobname, schedule, active from cron.job;   -- the schedule: two rows, straight away
+  select status, start_time, return_message         -- the runs: empty until 03:17 UTC
+  from cron.job_run_details order by start_time desc limit 4;
+  ```
+
+  This installs `pg_cron` into `pg_catalog`, as Supabase's own docs do, and is what ran on the
+  hosted project. The comment at the bottom of `20260917100400` says `with schema cron`; use this
+  block instead. Re-running `cron.schedule` with an existing name updates
+  that job rather than adding a second. Each run's `return_message` carries how many accounts it
+  removed.
+
 - **Turn on Supabase's anonymous sign-in**, and its per-IP rate limit, in Auth → Providers and
   Auth → Rate Limits. Without the first, nobody can sign in at all; without the second, nothing
   stops one machine minting accounts, and no table in this schema can stand in for it.
