@@ -2,7 +2,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../app.js';
-import type { SupabaseAdminClient } from '../lib/supabase.js';
+import type { SupabaseUserClient } from '../lib/supabase.js';
 
 /*
  * Route tests for the product API, against a MOCKED Supabase client.
@@ -36,6 +36,9 @@ const FAKE_SERVICE_ROLE_KEY = 'fake-service-role-key-do-not-echo';
 const ACCESS_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm9uLXZpc2l0b3IifQ.not-a-real-signature';
 const SESSION_USER_ID = '7f3c1a2b-0000-4000-8000-00000000abcd';
 
+// The service-role key is set on purpose although nothing reads it any more: a stale backend/.env
+// can still carry one, and these tests prove it is never used even then. The deployed Lambda
+// does not have it, which 'serves without a service-role key in the environment' covers.
 function stubSupabaseEnv(overrides: Record<string, string | undefined> = {}): void {
   const values: Record<string, string | undefined> = {
     SUPABASE_URL: FAKE_URL,
@@ -180,7 +183,7 @@ function createRpcBuilder(fn: string, args: unknown): FakeRpcBuilder {
 const fakeClient = {
   from: (table: string) => createBuilder(table),
   rpc: (fn: string, args: unknown) => createRpcBuilder(fn, args),
-} as unknown as SupabaseAdminClient;
+} as unknown as SupabaseUserClient;
 
 // --- Fixtures ----------------------------------------------------------------------------------
 
@@ -1070,7 +1073,7 @@ describe.each(ROUTES)('%s when the data layer is unavailable', (_name, path) => 
     expect(res.body).toEqual({
       error: 'unavailable',
       reason: 'missing_env',
-      missing: ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'],
+      missing: ['SUPABASE_URL', 'SUPABASE_ANON_KEY'],
     });
     expect(res.headers['cache-control']).toBe('no-store');
     expect(createClientMock).not.toHaveBeenCalled();
@@ -1078,12 +1081,21 @@ describe.each(ROUTES)('%s when the data layer is unavailable', (_name, path) => 
   });
 
   it('names only the variables that are actually missing', async () => {
-    stubSupabaseEnv({ SUPABASE_SERVICE_ROLE_KEY: undefined });
+    stubSupabaseEnv({ SUPABASE_ANON_KEY: '' });
 
     const res = await get(path);
 
     expect(res.status).toBe(503);
-    expect((res.body as { missing: unknown }).missing).toEqual(['SUPABASE_SERVICE_ROLE_KEY']);
+    expect((res.body as { missing: unknown }).missing).toEqual(['SUPABASE_ANON_KEY']);
+  });
+
+  it('serves without a service-role key in the environment', async () => {
+    stubSupabaseEnv({ SUPABASE_SERVICE_ROLE_KEY: undefined });
+
+    const res = await get(path);
+
+    expect(res.status).toBe(200);
+    expect(createClientMock).toHaveBeenCalledWith(FAKE_URL, FAKE_ANON_KEY, expect.anything());
   });
 
   it('reports 503 upstream_error without echoing the upstream failure', async () => {

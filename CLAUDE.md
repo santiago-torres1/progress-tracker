@@ -74,8 +74,10 @@ requirements, not suggestions; a change that weakens one needs the human's agree
 
 - **Row-level security does the isolating, not our code.** Requests carry the caller's Supabase
   access token and the backend acts _as that user_, so a bug in a route handler cannot leak
-  another session's goals. The service-role key is only for maintenance jobs (e.g. expiry
-  cleanup), never for serving a request.
+  another session's goals. **The service-role key is not on the serving Lambda at all**: nothing
+  under `backend/src` reads it (a test fails if anything mentions it), `deploy.yml` does not set
+  it, and `GET /health/db` probes as `anon`. Maintenance that needs it — the 90-day sweep — runs
+  in pg_cron inside Supabase; a future job that needs it gets its own process, never a flag here.
 - **Limits live in the database**, where a forgotten check in a route cannot bypass them: a cap on
   goals per user, on entries per goal, and on the length of every free-text field.
 - **Rate limiting** on writes, keyed by session and by IP, plus Supabase's own anonymous sign-in
@@ -192,8 +194,13 @@ in dev, so the browser sees a single origin locally and no CORS is involved.
 - `GET /health` → `{ status: "ok", version, commit, timestamp }` — `version` from
   `backend/package.json`; `commit` from the `GIT_SHA` env var (baked in at image build,
   `"local"` otherwise). Never depends on Supabase.
-- `GET /health/db` → reports whether Supabase env vars are present and a trivial probe
-  succeeds. Never echoes secrets or raw upstream error messages.
+- `GET /health/db` → reports whether `SUPABASE_URL` + `SUPABASE_ANON_KEY` are present and
+  whether Supabase answers them: one PostgREST call to `public.anonymous_retention()` as `anon`
+  (`backend/src/lib/db-probe.ts`). The answer is memoised per instance for 30 s
+  (`DB_PROBE_MEMO_MS`), failures included, and concurrent requests share one probe, so a flood
+  costs one upstream call per instance per window; `cached: true` means the response made none of
+  its own. A migration that revokes EXECUTE on that function from PUBLIC turns this into
+  `upstream_error`. Never echoes secrets or raw upstream error messages.
 
 **Product API.** Every `/api` route requires `Authorization: Bearer <supabase access token>`
 from the caller's anonymous session, responds `private, no-store` + `Vary: Authorization`, and is
@@ -273,7 +280,8 @@ the next caller. `backend/src/types/database.ts`
 is hand-written and must be replaced by `supabase gen types typescript` once the project is linked.
 
 **Backend env vars** (see `backend/.env.example`): `PORT`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GIT_SHA`.
+`SUPABASE_ANON_KEY`, `GIT_SHA`. There is no `SUPABASE_SERVICE_ROLE_KEY`: the serving code never
+reads it and the deploy never sets it.
 
 **Frontend build-time env vars:** `VITE_API_BASE_URL` (empty locally → same-origin via
 proxy; in deploys, the Lambda Function URL discovered at runtime), `VITE_COMMIT_SHA`.
@@ -401,7 +409,9 @@ On push to `main`, after the reusable CI workflow passes:
    `:v<version>`, the form `release.yml` requires of git tags. Lambda is always pointed at the SHA.
    (`--provenance=false` matters: Lambda rejects OCI image indexes with attestations.)
 3. `aws lambda update-function-code --image-uri …:<sha>` → `aws lambda wait function-updated`.
-4. `aws lambda update-function-configuration` to set `SUPABASE_*` from GitHub secrets → wait.
+4. `aws lambda update-function-configuration` to set `SUPABASE_URL` and `SUPABASE_ANON_KEY` from
+   GitHub secrets → wait. The map is replaced whole, so leaving the service-role key out is what
+   keeps it off the function.
 5. `aws lambda get-function-url-config` → smoke-test `GET /health`, assert `commit == <sha>`;
    then assert the returned `Cors` covers every method and header the client sends, and send a
    real `OPTIONS` preflight to confirm the URL itself agrees. Both run **before** the frontend job,
@@ -432,8 +442,9 @@ Constraints that break deploys if ignored (learned while writing `infra/main`):
   To see the claim a run actually sent, look up its `AssumeRoleWithWebIdentity` event in
   CloudTrail: `userIdentity.userName` is the subject claim.
 - No `--acl` flags on S3 uploads (bucket uses `BucketOwnerEnforced`).
-- `update-function-configuration --environment` replaces the whole map: always send all
-  `SUPABASE_*` together, and never set `GIT_SHA` there (it's baked into the image).
+- `update-function-configuration --environment` replaces the whole map: always send
+  `SUPABASE_URL` and `SUPABASE_ANON_KEY` together, never `SUPABASE_SERVICE_ROLE_KEY`, and never
+  set `GIT_SHA` there (it's baked into the image).
 - Terraform's `aws_lambda_function` ignores `image_uri` and `environment` — CI owns both.
 - **Terraform is never applied by CI.** `ci.yml` runs `fmt` and `validate` with `-backend=false`:
   no state, no credentials, no plan. Every change under `infra/` reaches AWS only because a human
@@ -463,13 +474,17 @@ aws lambda wait function-updated --function-name "$FN"
 `GET /health` then reports that release's version and commit, and the next merge to `main` rolls
 forward again — hold merges, or revert on `main`, to stay back. Only the backend moves: the
 Lambda's environment, the Function URL's CORS, the frontend in S3 and every applied migration stay
-as they are. Images released before version tagging existed carry only their SHA; one can be given
+as they are. **An image built before the service-role key left the Lambda still requires it**
+(its config check wanted all three `SUPABASE_*`), so rolling back to one answers `/api` with 503
+`missing_env` until the next deploy — roll back only to releases built after that change. Images
+released before version tagging existed carry only their SHA; one can be given
 its version tag by re-putting its manifest (`aws ecr batch-get-image` → `aws ecr put-image
 --image-tag v<version> --image-digest <its digest>`).
 
 **GitHub secrets (exact names):** `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`,
 `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`. The AWS account ID is never stored.
+`SUPABASE_ANON_KEY`. The AWS account ID is never stored. No workflow reads a
+`SUPABASE_SERVICE_ROLE_KEY` secret; if one is still set, it can be deleted.
 
 ## Coding conventions
 
