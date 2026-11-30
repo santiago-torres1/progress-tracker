@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../app.js';
 import { asRows, type UnknownRow } from '../lib/row.js';
-import type { SupabaseAdminClient } from '../lib/supabase.js';
+import type { SupabaseUserClient } from '../lib/supabase.js';
 
 /*
  * Route tests for the write API, against a MOCKED Supabase client.
@@ -192,7 +192,7 @@ function createRpcBuilder(fn: string, args: unknown): FakeRpcBuilder {
 const fakeClient = {
   from: (table: string) => createBuilder(table),
   rpc: (fn: string, args: unknown) => createRpcBuilder(fn, args),
-} as unknown as SupabaseAdminClient;
+} as unknown as SupabaseUserClient;
 
 // --- Fixtures, copied from a seeded PostgreSQL 17 -----------------------------------------------
 

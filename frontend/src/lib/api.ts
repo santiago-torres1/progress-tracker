@@ -12,10 +12,12 @@
  * 1. It never throws for an expected failure. A network error, a 503 and a body this build
  *    cannot read are all results, so the UI can say something calm instead of unmounting.
  *    The one exception is the caller's own abort, which is rethrown so React's cleanup wins.
- * 2. It validates before it hands anything on. `types/api.ts` is a hand-kept mirror of the
- *    backend's contract, so `as` would only be a promise that the two files still agree; the
- *    parsers below actually check. A response that does not match is `failed: 'malformed'`
- *    rather than a half-rendered canvas, because a silently dropped goal is a bug nobody sees.
+ * 2. It validates before it hands anything on. The types are the backend's own (`types/api.ts`
+ *    re-exports them), but the backend answering is a deployment, not that file: mid-deploy,
+ *    after a backend-only rollback, or to a tab left open for a week, it is another commit. So
+ *    `as` would only be a promise that the two still agree; the parsers below actually check. A
+ *    response that does not match is `failed: 'malformed'` rather than a half-rendered canvas,
+ *    because a silently dropped goal is a bug nobody sees.
  */
 
 import type {

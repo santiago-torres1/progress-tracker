@@ -40,6 +40,8 @@ What a visitor can do today:
 - The front door pours the same glass.
 - Dragging follows the hand; highlights take each goal's area colour; a new goal lands on the
   board instead of opening its edit panel.
+- The serving Lambda no longer holds Supabase's service-role key, and runs on the new publishable
+  key; the frontend and backend compile against one API contract.
 
 What is not built yet is under [Future features](#future-features).
 
@@ -134,7 +136,7 @@ image locally.
 
 ```bash
 npm run setup                                # installs root, frontend/ and backend/ dependencies
-cp backend/.env.example backend/.env         # SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
+cp backend/.env.example backend/.env         # SUPABASE_URL, SUPABASE_ANON_KEY
 cp frontend/.env.example frontend/.env       # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
 npm run dev                                  # backend on :3001 + frontend on :5173
 ```
@@ -261,16 +263,19 @@ Losing it deletes nothing; the resources can be re-imported.
 
 ### Required GitHub secrets
 
-All nine must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
+All eight must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
 **not** stored — it is derived at runtime.
 
 | Secret                                                                                                                         | Where it comes from                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`, `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID` | `terraform -chdir=infra/main output -json github_secrets` (step 4 above) |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`                                                               | Supabase dashboard → Project Settings → API                              |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`                                                                                            | Supabase dashboard → Project Settings → API                              |
 
-The anon key is public by design and is built into the frontend. The service-role key bypasses
-row-level security: it is only ever set on the Lambda and must never reach the browser.
+The anon key is public by design: it is built into the frontend and set on the Lambda. The
+service-role key bypasses row-level security, and nothing holds it — not the Lambda, not the
+browser, not the deploy. `SUPABASE_ANON_KEY` holds the publishable key (`sb_publishable_…`); a legacy
+`anon` key works too, and the frontend sends each the way Supabase expects. Never put a secret key
+(`sb_secret_…`) there: the deploy fails rather than build it into the site.
 
 ### Recommended branch protection (set these by hand in GitHub's UI)
 
@@ -318,13 +323,11 @@ Release are the record of what that version contains.
 
 Roughly in priority order:
 
-| Limitation                                              | Detail                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **The service-role key is on the serving Lambda**       | Only the public `GET /health/db` probe uses it, but it bypasses RLS. Probing with the anon key would let it leave the Lambda entirely.                                                                                                                     |
-| **The spend ceiling is not in Terraform**               | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages.                                                                                                         |
-| **The Function URL is public at the AWS level**         | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                            |
-| **Release images expire until `infra/main` is applied** | Release merges tag their image `v<version>`, but the ECR rule that keeps those images reaches AWS only through a `terraform apply`; until then the old keep-10 rule expires them like any other. `0.4.1-alpha` predates the tags and carries only its SHA. |
-| **`/health/db` calls Supabase on every request**        | It is public and unthrottled, so it can burn Supabase quota.                                                                                                                                                                                               |
-| **Supabase keys live in the Lambda's environment**      | Readable by anyone with AWS console access to the function. Move to SSM Parameter Store or Secrets Manager when the account has more users.                                                                                                                |
-| **No staging, no custom domain, single region**         | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                               |
-| **CloudFront's SPA fallback masks 404s**                | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                         |
+| Limitation                                              | Detail                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **The legacy Supabase keys are still switched on**      | The app runs on the publishable key, but the legacy `anon` and `service_role` keys keep working until they are turned off in the dashboard, and a copy of the service-role key sits in older Terraform state versions. Move to the new JWT signing keys, wait an hour, then turn the legacy keys off; Supabase retires them in early 2027. |
+| **The spend ceiling is not in Terraform**               | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages.                                                                                                                                                                                         |
+| **The Function URL is public at the AWS level**         | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                                                                                                            |
+| **Release images expire until `infra/main` is applied** | Release merges tag their image `v<version>`, but the ECR rule that keeps those images reaches AWS only through a `terraform apply`; until then the old keep-10 rule expires them like any other. `0.4.1-alpha` predates the tags and carries only its SHA.                                                                                 |
+| **No staging, no custom domain, single region**         | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                                                                                                               |
+| **CloudFront's SPA fallback masks 404s**                | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                                                                                                         |

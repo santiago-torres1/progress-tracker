@@ -607,8 +607,9 @@ its owner and would hand every user's rows to everyone.
 
 **The service-role key no longer serves requests.** The backend builds a client per request from
 the anon key plus the caller's access token, so PostgREST applies these policies as that user.
-`service_role` (which has `BYPASSRLS`) is kept for `GET /health/db` and maintenance jobs only, and
-`backend/src/lib/supabase.ts` says so where the client is built. The product queries have **had
+`service_role` (which has `BYPASSRLS`) is not held by the backend at all — `GET /health/db`
+probes as `anon` — and is for maintenance inside Postgres only; `backend/src/lib/supabase.ts`
+says so where the clients are built. The product queries have **had
 their `user_id` filters removed**: the policy is the filter, and a second copy would mask a broken
 policy rather than defend against one.
 

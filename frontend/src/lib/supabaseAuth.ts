@@ -17,8 +17,8 @@
  * 1. It never throws for an expected failure. Supabase unreachable, anonymous sign-ins turned off
  *    and the per-IP rate limit are all results, because each of them wants different words on
  *    screen and none of them is the visitor's fault.
- * 2. It stores a token, never a secret. The anon key is public by design (it is in the bundle
- *    either way) and the access token is the visitor's own.
+ * 2. It stores a token, never a secret. The anon or publishable key is public by design (it is in
+ *    the bundle either way) and the access token is the visitor's own. A secret key is refused.
  */
 
 /** A signed-in session, reduced to what this app actually uses. */
@@ -51,7 +51,48 @@ export interface AuthTransport {
 
 export interface SupabaseConfig {
   url: string;
+  /** A legacy `anon` JWT or an `sb_publishable_…` key — never a secret one (see below). */
   anonKey: string;
+}
+
+/**
+ * Which kind of Supabase API key this is, told by its prefix and nothing else.
+ *
+ * Supabase is replacing the legacy JWT `anon` / `service_role` keys with `sb_publishable_…` and
+ * `sb_secret_…` ones, and `VITE_SUPABASE_ANON_KEY` may hold either generation. The prefixes are
+ * the ones `@supabase/supabase-js` 2.x checks (`isNewApiKey`), so the two cannot disagree about
+ * what a key is.
+ *
+ * - `legacy`: anything not starting `sb_` — the JWT `anon` key the live site has always used.
+ * - `publishable`: `sb_publishable_…`, the browser-safe replacement for `anon`.
+ * - `secret`: `sb_secret_…`. It bypasses row-level security, so it is refused outright.
+ * - `unrecognised`: any other `sb_` key. It is still not a JWT — no `sb_` key is — so it is sent
+ *   the way a publishable key is. supabase-js keeps a Bearer fallback for these because it also
+ *   talks to PostgREST and Storage, where the Bearer token picks the role; this file only talks to
+ *   GoTrue's signup and refresh endpoints, which the gateway admits on `apikey` alone, so dropping
+ *   the Bearer header there cannot turn away a key the gateway would accept.
+ */
+export type SupabaseKeyKind = 'legacy' | 'publishable' | 'secret' | 'unrecognised';
+
+export function supabaseKeyKind(key: string): SupabaseKeyKind {
+  if (key.startsWith('sb_secret_')) return 'secret';
+  if (key.startsWith('sb_publishable_')) return 'publishable';
+  if (key.startsWith('sb_')) return 'unrecognised';
+  return 'legacy';
+}
+
+/**
+ * The headers that carry the key to Supabase.
+ *
+ * A legacy key is a JWT and goes on both `apikey` and `authorization: Bearer`, exactly as it
+ * always has. Every `sb_` key goes on `apikey` alone: Supabase's own guidance is that these are
+ * not JWTs, and anything that tries to verify one as a JWT fails — which on an anonymous-account
+ * product means a visitor who cannot start a board, or one whose session can never be refreshed.
+ */
+export function supabaseKeyHeaders(key: string): Record<string, string> {
+  return supabaseKeyKind(key) === 'legacy'
+    ? { apikey: key, authorization: `Bearer ${key}` }
+    : { apikey: key };
 }
 
 /**
@@ -69,6 +110,11 @@ export function readSupabaseConfig(env: SupabaseEnv = import.meta.env): Supabase
   const url = env.VITE_SUPABASE_URL?.trim();
   const anonKey = env.VITE_SUPABASE_ANON_KEY?.trim();
   if (url === undefined || url === '' || anonKey === undefined || anonKey === '') return null;
+
+  // A secret key in a browser build is a mistake, never a configuration: it bypasses row-level
+  // security for whoever reads the bundle. The build is treated as having no key at all, so the
+  // app says it has nowhere to keep goals and sends nothing. Never log the value.
+  if (supabaseKeyKind(anonKey) === 'secret') return null;
 
   return { url: url.replace(/\/+$/, ''), anonKey };
 }
@@ -126,6 +172,8 @@ export function httpTransport(
   fetchImpl: typeof fetch = fetch,
   now: () => number = Date.now,
 ): AuthTransport {
+  const keyHeaders = supabaseKeyHeaders(config.anonKey);
+
   async function post(path: string, body: unknown, signal?: AbortSignal): Promise<AuthAttempt> {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -135,11 +183,7 @@ export function httpTransport(
       response = await fetchImpl(`${config.url}${path}`, {
         method: 'POST',
         signal: combined,
-        headers: {
-          apikey: config.anonKey,
-          authorization: `Bearer ${config.anonKey}`,
-          'content-type': 'application/json',
-        },
+        headers: { ...keyHeaders, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
     } catch (error) {

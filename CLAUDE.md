@@ -77,8 +77,10 @@ requirements, not suggestions; a change that weakens one needs the human's agree
 
 - **Row-level security does the isolating, not our code.** Requests carry the caller's Supabase
   access token and the backend acts _as that user_, so a bug in a route handler cannot leak
-  another session's goals. The service-role key is only for maintenance jobs (e.g. expiry
-  cleanup), never for serving a request.
+  another session's goals. **The service-role key is not on the serving Lambda at all**: nothing
+  under `backend/src` reads it (a test fails if anything mentions it), `deploy.yml` does not set
+  it, and `GET /health/db` probes as `anon`. Maintenance that needs it — the 90-day sweep — runs
+  in pg_cron inside Supabase; a future job that needs it gets its own process, never a flag here.
 - **Limits live in the database**, where a forgotten check in a route cannot bypass them: a cap on
   goals per user, on entries per goal, and on the length of every free-text field.
 - **Rate limiting** on writes, keyed by session and by IP, plus Supabase's own anonymous sign-in
@@ -160,7 +162,10 @@ report rather than editing them, to avoid parallel-edit collisions.
 - **npm**, **no workspaces.** `frontend/` and `backend/` each have their own
   `package.json` + `package-lock.json`. Root `package.json` only holds `concurrently` and
   delegating scripts. Reason: the backend Docker build stays self-contained (`npm ci`
-  inside `backend/`) with no hoisted `node_modules` surprises.
+  inside `backend/`) with no hoisted `node_modules` surprises. The one thing the packages share
+  is the API contract's types, by relative path; no runtime code crosses. So CI's frontend job
+  must also run when only `backend/src/types/` changes — never give it a path filter — and both
+  packages stay on the same TypeScript major, because the contract compiles under each.
 - **Vitest** for tests in both packages (`supertest` on the backend, Testing Library on the frontend).
 - **ESLint (flat config, v10)** + `typescript-eslint` strict type-checked rules, per package.
   **Prettier 3** with a single root `.prettierrc.json` (resolved by walking up). Each package
@@ -195,8 +200,13 @@ in dev, so the browser sees a single origin locally and no CORS is involved.
 - `GET /health` → `{ status: "ok", version, commit, timestamp }` — `version` from
   `backend/package.json`; `commit` from the `GIT_SHA` env var (baked in at image build,
   `"local"` otherwise). Never depends on Supabase.
-- `GET /health/db` → reports whether Supabase env vars are present and a trivial probe
-  succeeds. Never echoes secrets or raw upstream error messages.
+- `GET /health/db` → reports whether `SUPABASE_URL` + `SUPABASE_ANON_KEY` are present and
+  whether Supabase answers them: one PostgREST call to `public.anonymous_retention()` as `anon`
+  (`backend/src/lib/db-probe.ts`). The answer is memoised per instance for 30 s
+  (`DB_PROBE_MEMO_MS`), failures included, and concurrent requests share one probe, so a flood
+  costs one upstream call per instance per window; `cached: true` means the response made none of
+  its own. A migration that revokes EXECUTE on that function from PUBLIC turns this into
+  `upstream_error`. Never echoes secrets or raw upstream error messages.
 
 **Product API.** Every `/api` route requires `Authorization: Bearer <supabase access token>`
 from the caller's anonymous session, responds `private, no-store` + `Vary: Authorization`, and is
@@ -269,17 +279,43 @@ needing it merges — the same rule `infra/` follows, and for the same reason: `
 touches Supabase, so a missing table or view is invisible to every deploy check and the first
 person to find out is a visitor.
 
-Shapes live in `backend/src/types/api.ts` and are the contract the frontend imports. Reads carry
+Shapes live in `backend/src/types/api.ts` and are the contract the frontend imports:
+`frontend/src/types/api.ts` is the single line `export type * from '../../../backend/src/types/api'`,
+so both packages compile against one set of declarations, and a contract change the UI does not
+handle fails the frontend's typecheck. Only types cross — the re-export is erased, and the bundle
+holds no backend module. `frontend/src/types/api.test.ts` fails if that file becomes anything but a
+type-only re-export (`export { type X } from` is NOT one: it still loads the module), if any other
+frontend file names a backend module, or if the contract imports anything but its sibling type
+modules, type-only — the frontend compiles it with its own options, and CI's frontend job never
+installs `backend/node_modules`. A type only the UI needs lives in `frontend/src/types/`
+(`TimedEntry` is in `calendar.ts`), never in the contract. The client still validates every
+response: the backend it talks to is a deployment, and mid-deploy or after a backend-only
+rollback it is a different commit.
+
+Reads carry
 `Cache-Control: private, no-store`, writes and errors `no-store` — **never `public`**: every `/api`
 response is one person's data, and a shared cache in front of it (CloudFront, say) would hand it to
 the next caller. `backend/src/types/database.ts`
 is hand-written and must be replaced by `supabase gen types typescript` once the project is linked.
 
 **Backend env vars** (see `backend/.env.example`): `PORT`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GIT_SHA`.
+`SUPABASE_ANON_KEY`, `GIT_SHA`. There is no `SUPABASE_SERVICE_ROLE_KEY`: the serving code never
+reads it and the deploy never sets it.
 
 **Frontend build-time env vars:** `VITE_API_BASE_URL` (empty locally → same-origin via
-proxy; in deploys, the Lambda Function URL discovered at runtime), `VITE_COMMIT_SHA`.
+proxy; in deploys, the Lambda Function URL discovered at runtime), `VITE_COMMIT_SHA`,
+`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+
+**`SUPABASE_ANON_KEY` / `VITE_SUPABASE_ANON_KEY` may hold a legacy `anon` key (a JWT) or a
+publishable key (`sb_publishable_…`)** — the names stay for history, and Supabase retires the
+legacy keys in early 2027. Which one it is decides the headers: the frontend calls Supabase Auth
+itself (no supabase-js), and sends a legacy key as `apikey` and `Authorization: Bearer`, but an
+`sb_` key on `apikey` alone, because it is not a JWT and a visitor whose refresh is rejected can
+never reach their board again. `supabaseKeyKind()` in `frontend/src/lib/supabaseAuth.ts` is the
+one rule, on supabase-js's prefixes. An `sb_secret_…` key bypasses RLS: the frontend treats it as
+no key at all, and `deploy.yml` fails the frontend build rather than publish one — Vite inlines
+the whole env object, so refusing it at runtime alone would still ship it. The backend sends the
+key only through supabase-js, with the caller's JWT as the Bearer token.
 
 **CORS** is configured in exactly one place: the Lambda Function URL (`infra/main`),
 restricted to the CloudFront origin. Express does **not** add CORS middleware — doing both
@@ -412,7 +448,9 @@ On push to `main`, after the reusable CI workflow passes:
    `:v<version>`, the form `release.yml` requires of git tags. Lambda is always pointed at the SHA.
    (`--provenance=false` matters: Lambda rejects OCI image indexes with attestations.)
 3. `aws lambda update-function-code --image-uri …:<sha>` → `aws lambda wait function-updated`.
-4. `aws lambda update-function-configuration` to set `SUPABASE_*` from GitHub secrets → wait.
+4. `aws lambda update-function-configuration` to set `SUPABASE_URL` and `SUPABASE_ANON_KEY` from
+   GitHub secrets → wait. The map is replaced whole, so leaving the service-role key out is what
+   keeps it off the function.
 5. `aws lambda get-function-url-config` → smoke-test `GET /health`, assert `commit == <sha>`;
    then assert the returned `Cors` covers every method and header the client sends, and send a
    real `OPTIONS` preflight to confirm the URL itself agrees. Both run **before** the frontend job,
@@ -443,8 +481,9 @@ Constraints that break deploys if ignored (learned while writing `infra/main`):
   To see the claim a run actually sent, look up its `AssumeRoleWithWebIdentity` event in
   CloudTrail: `userIdentity.userName` is the subject claim.
 - No `--acl` flags on S3 uploads (bucket uses `BucketOwnerEnforced`).
-- `update-function-configuration --environment` replaces the whole map: always send all
-  `SUPABASE_*` together, and never set `GIT_SHA` there (it's baked into the image).
+- `update-function-configuration --environment` replaces the whole map: always send
+  `SUPABASE_URL` and `SUPABASE_ANON_KEY` together, never `SUPABASE_SERVICE_ROLE_KEY`, and never
+  set `GIT_SHA` there (it's baked into the image).
 - Terraform's `aws_lambda_function` ignores `image_uri` and `environment` — CI owns both.
 - **Terraform is never applied by CI.** `ci.yml` runs `fmt` and `validate` with `-backend=false`:
   no state, no credentials, no plan. Every change under `infra/` reaches AWS only because a human
@@ -474,13 +513,17 @@ aws lambda wait function-updated --function-name "$FN"
 `GET /health` then reports that release's version and commit, and the next merge to `main` rolls
 forward again — hold merges, or revert on `main`, to stay back. Only the backend moves: the
 Lambda's environment, the Function URL's CORS, the frontend in S3 and every applied migration stay
-as they are. Images released before version tagging existed carry only their SHA; one can be given
+as they are. **An image built before the service-role key left the Lambda still requires it**
+(its config check wanted all three `SUPABASE_*`), so rolling back to one answers `/api` with 503
+`missing_env` until the next deploy — roll back only to releases built after that change. Images
+released before version tagging existed carry only their SHA; one can be given
 its version tag by re-putting its manifest (`aws ecr batch-get-image` → `aws ecr put-image
 --image-tag v<version> --image-digest <its digest>`).
 
 **GitHub secrets (exact names):** `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`,
 `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`. The AWS account ID is never stored.
+`SUPABASE_ANON_KEY`. The AWS account ID is never stored. No workflow reads a
+`SUPABASE_SERVICE_ROLE_KEY` secret; if one is still set, it can be deleted.
 
 ## Coding conventions
 

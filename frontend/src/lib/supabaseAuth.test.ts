@@ -14,9 +14,25 @@ import {
   memorySessionStore,
   parseTokenPayload,
   readSupabaseConfig,
+  supabaseKeyKind,
 } from './supabaseAuth';
 
 const CONFIG = { url: 'https://project.supabase.co', anonKey: 'anon-key' };
+
+/*
+ * Fakes shaped like each generation of Supabase key. None of them is real. The legacy one is a
+ * JWS compact serialisation whose payload says `{"role":"anon"}`, which is what the live site's
+ * key looks like; the other two are the prefixes Supabase's new keys carry.
+ */
+const LEGACY_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.ZmFrZS1zaWduYXR1cmU';
+const PUBLISHABLE_KEY = 'sb_publishable_fake-publishable-key';
+const SECRET_KEY = 'sb_secret_fake-secret-key-never-ship';
+
+/** The headers of the one request a transport call made, as a plain object. */
+function sentHeaders(fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>): Record<string, string> {
+  const init = fetchImpl.mock.calls[0]?.[1];
+  return init?.headers as Record<string, string>;
+}
 
 function respond(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -48,6 +64,91 @@ describe('readSupabaseConfig', () => {
     expect(readSupabaseConfig({ VITE_SUPABASE_URL: 'https://x.co' })).toBeNull();
     expect(readSupabaseConfig({ VITE_SUPABASE_URL: '  ', VITE_SUPABASE_ANON_KEY: 'k' })).toBeNull();
   });
+
+  it('takes either a legacy anon key or a publishable one', () => {
+    for (const key of [LEGACY_KEY, PUBLISHABLE_KEY]) {
+      expect(
+        readSupabaseConfig({ VITE_SUPABASE_URL: 'https://x.co', VITE_SUPABASE_ANON_KEY: key }),
+      ).toEqual({ url: 'https://x.co', anonKey: key });
+    }
+  });
+
+  // A secret key bypasses row-level security. In a browser build it is a mistake, never a
+  // configuration, so the build behaves exactly as if it had been given no key at all.
+  it('refuses a secret key, as if none had been given', () => {
+    expect(
+      readSupabaseConfig({ VITE_SUPABASE_URL: 'https://x.co', VITE_SUPABASE_ANON_KEY: SECRET_KEY }),
+    ).toBeNull();
+    expect(
+      readSupabaseConfig({
+        VITE_SUPABASE_URL: 'https://x.co',
+        VITE_SUPABASE_ANON_KEY: `  ${SECRET_KEY}\n`,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('supabaseKeyKind', () => {
+  it('tells the generations apart by prefix, the way supabase-js does', () => {
+    expect(supabaseKeyKind(LEGACY_KEY)).toBe('legacy');
+    expect(supabaseKeyKind('anon-key')).toBe('legacy');
+    expect(supabaseKeyKind(PUBLISHABLE_KEY)).toBe('publishable');
+    expect(supabaseKeyKind(SECRET_KEY)).toBe('secret');
+    expect(supabaseKeyKind('sb_temp_fake')).toBe('unrecognised');
+    expect(supabaseKeyKind('sb_somethingnew_fake')).toBe('unrecognised');
+  });
+});
+
+/*
+ * The headers each kind of key travels on, for both calls the browser makes.
+ *
+ * The legacy case is pinned to the exact object — the same names, values and order the live site
+ * has always sent — because this change must do nothing at all until the key is swapped. The
+ * others are pinned exactly too, so a Bearer header sneaking back in fails here.
+ */
+describe('httpTransport — which headers carry the key', () => {
+  const calls = [
+    ['signup', (t: ReturnType<typeof httpTransport>) => t.signInAnonymously()],
+    ['refresh', (t: ReturnType<typeof httpTransport>) => t.refresh('refresh-0')],
+  ] as const;
+
+  for (const [name, call] of calls) {
+    it(`${name}: a legacy JWT key goes on apikey and as the Bearer token, as before`, async () => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(respond(TOKENS));
+      await call(httpTransport({ url: CONFIG.url, anonKey: LEGACY_KEY }, fetchImpl));
+
+      const headers = sentHeaders(fetchImpl);
+      expect(headers).toEqual({
+        apikey: LEGACY_KEY,
+        authorization: `Bearer ${LEGACY_KEY}`,
+        'content-type': 'application/json',
+      });
+      expect(Object.keys(headers)).toEqual(['apikey', 'authorization', 'content-type']);
+    });
+
+    it(`${name}: a publishable key goes on apikey alone, never as a Bearer token`, async () => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(respond(TOKENS));
+      const result = await call(
+        httpTransport({ url: CONFIG.url, anonKey: PUBLISHABLE_KEY }, fetchImpl),
+      );
+
+      expect(result.kind).toBe('ok');
+      expect(sentHeaders(fetchImpl)).toEqual({
+        apikey: PUBLISHABLE_KEY,
+        'content-type': 'application/json',
+      });
+    });
+
+    it(`${name}: an sb_ key of a kind not known yet is not sent as a Bearer token either`, async () => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(respond(TOKENS));
+      await call(httpTransport({ url: CONFIG.url, anonKey: 'sb_somethingnew_fake' }, fetchImpl));
+
+      expect(sentHeaders(fetchImpl)).toEqual({
+        apikey: 'sb_somethingnew_fake',
+        'content-type': 'application/json',
+      });
+    });
+  }
 });
 
 describe('parseTokenPayload', () => {
