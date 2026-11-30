@@ -157,7 +157,10 @@ report rather than editing them, to avoid parallel-edit collisions.
 - **npm**, **no workspaces.** `frontend/` and `backend/` each have their own
   `package.json` + `package-lock.json`. Root `package.json` only holds `concurrently` and
   delegating scripts. Reason: the backend Docker build stays self-contained (`npm ci`
-  inside `backend/`) with no hoisted `node_modules` surprises.
+  inside `backend/`) with no hoisted `node_modules` surprises. The one thing the packages share
+  is the API contract's types, by relative path; no runtime code crosses. So CI's frontend job
+  must also run when only `backend/src/types/` changes — never give it a path filter — and both
+  packages stay on the same TypeScript major, because the contract compiles under each.
 - **Vitest** for tests in both packages (`supertest` on the backend, Testing Library on the frontend).
 - **ESLint (flat config, v10)** + `typescript-eslint` strict type-checked rules, per package.
   **Prettier 3** with a single root `.prettierrc.json` (resolved by walking up). Each package
@@ -266,7 +269,20 @@ needing it merges — the same rule `infra/` follows, and for the same reason: `
 touches Supabase, so a missing table or view is invisible to every deploy check and the first
 person to find out is a visitor.
 
-Shapes live in `backend/src/types/api.ts` and are the contract the frontend imports. Reads carry
+Shapes live in `backend/src/types/api.ts` and are the contract the frontend imports:
+`frontend/src/types/api.ts` is the single line `export type * from '../../../backend/src/types/api'`,
+so both packages compile against one set of declarations, and a contract change the UI does not
+handle fails the frontend's typecheck. Only types cross — the re-export is erased, and the bundle
+holds no backend module. `frontend/src/types/api.test.ts` fails if that file becomes anything but a
+type-only re-export (`export { type X } from` is NOT one: it still loads the module), if any other
+frontend file names a backend module, or if the contract imports anything but its sibling type
+modules, type-only — the frontend compiles it with its own options, and CI's frontend job never
+installs `backend/node_modules`. A type only the UI needs lives in `frontend/src/types/`
+(`TimedEntry` is in `calendar.ts`), never in the contract. The client still validates every
+response: the backend it talks to is a deployment, and mid-deploy or after a backend-only
+rollback it is a different commit.
+
+Reads carry
 `Cache-Control: private, no-store`, writes and errors `no-store` — **never `public`**: every `/api`
 response is one person's data, and a shared cache in front of it (CloudFront, say) would hand it to
 the next caller. `backend/src/types/database.ts`

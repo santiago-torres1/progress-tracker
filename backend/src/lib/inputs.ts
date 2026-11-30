@@ -39,8 +39,9 @@ import type {
  * Every request body this API accepts, turned from `unknown` into the types in types/api.ts.
  *
  * One module rather than a parser hidden in each route, because these ARE the write contract:
- * reading them next to each other is how the frontend's mirror of types/api.ts stays honest, and
- * it keeps the routes to "who is calling, what did they ask for, answer them".
+ * reading them next to each other is how the request types in types/api.ts, which the frontend
+ * imports as they are, stay honest, and it keeps the routes to "who is calling, what did they ask
+ * for, answer them".
  *
  * The ceilings below (200 characters of title, 2000 of description) are the column CHECKs from
  * 20260917100200 restated. The database is still the enforcer — see lib/validate.ts — these are
