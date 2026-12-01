@@ -1,9 +1,10 @@
 # Continuous deployment: every push to main (in practice, every merged pull request) is deployed.
 #
 #   ci        -> the full CI workflow (ci.yml) must pass first
-#   backend   -> build + push the Lambda image (tagged with the commit SHA, and on a release merge
-#                also v<version>), point the function at it, set its environment, smoke-test
-#                GET /health
+#   backend   -> check Supabase has had every migration in supabase/migrations (before anything
+#                in AWS changes), build + push the Lambda image (tagged with the commit SHA, and
+#                on a release merge also v<version>), point the function at it, set its
+#                environment, smoke-test GET /health
 #   frontend  -> build the SPA against the Function URL, with the public Supabase URL + anon
 #                key the browser signs in with, upload to S3, invalidate CloudFront
 #
@@ -113,6 +114,168 @@ jobs:
 
           echo "Release merge (${previous} -> ${version}): the image is also tagged ${tag}."
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      # Has Supabase had every migration this commit ships? A schema change the code depends on is
+      # applied to Supabase by hand, before the pull request that needs it merges, and nothing else
+      # checks that it was: GET /health never touches the database, so a missing function is
+      # invisible to every check below, and the first person to find out is a visitor.
+      #
+      # Every migration records its own version in public.applied_migrations as its last statement
+      # (supabase/migrations/20261201100000_migration_ledger.sql; backend/src/migrations.test.ts
+      # enforces it), whether it was pasted into the SQL editor or pushed with the CLI. The CLI's
+      # supabase_migrations.schema_migrations is not consulted: pasting never writes it. This asks
+      # public.schema_versions() for that list, as `anon`, and fails if any file in
+      # supabase/migrations is missing from it. A database AHEAD of the commit -- a migration applied
+      # for a pull request that has not merged yet -- passes.
+      #
+      # It runs before the AWS credentials exist, so a database that is behind stops the deploy
+      # before anything in ECR, Lambda, S3 or CloudFront has changed. Apply the migrations it names,
+      # then re-run the workflow.
+      #
+      # Unset SUPABASE_* secrets warn and skip: a deploy without Supabase is valid, the same
+      # judgement "Set Lambda environment" and the frontend build make. Every other answer that is
+      # not a definite yes FAILS -- unlike the GET /health/db report in the smoke test, which warns.
+      # That one describes a deploy that has already happened; this one decides whether it happens,
+      # and a gate that opens when it cannot see is not a gate. Transient failures (no response, a
+      # 5xx) are retried first.
+      #
+      # The key goes into a private header file, never onto a command line, and nothing here prints
+      # it, the project URL or an upstream message: HTTP statuses and PostgREST error codes only.
+      - name: Check Supabase has this commit's migrations
+        id: schema
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          fail() {
+            echo "::error title=$1::$2"
+            exit 1
+          }
+
+          # What this commit ships: each file's 14-digit version prefix, oldest first.
+          declare -A file_of=()
+          expected=()
+          for file in supabase/migrations/*.sql; do
+            [[ -e "${file}" ]] || continue
+            name="${file##*/}"
+            version="${name%%_*}"
+            if [[ ! "${version}" =~ ^[0-9]{14}$ || "${name}" != "${version}_"?*.sql ]]; then
+              fail "Unreadable migration name" "supabase/migrations/${name} does not start with a 14-digit version and an underscore, so whether Supabase has it cannot be checked."
+            fi
+            expected+=("${version}")
+            file_of["${version}"]="${name}"
+          done
+          if (( ${#expected[@]} == 0 )); then
+            fail "No migrations found" "supabase/migrations/*.sql matched nothing in this checkout."
+          fi
+          newest="${file_of[${expected[-1]}]}"
+
+          missing_secrets=()
+          for secret in SUPABASE_URL SUPABASE_ANON_KEY; do
+            [[ -n "${!secret}" ]] || missing_secrets+=("${secret}")
+          done
+          if (( ${#missing_secrets[@]} > 0 )); then
+            echo "::warning title=Supabase migrations not checked::${missing_secrets[*]} not set, so nothing checked that Supabase has ${newest}. The deploy continues: without Supabase every /api request answers 503 anyway."
+            echo "result=not checked (${missing_secrets[*]} not set)" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          # The headers that carry the key, by the rule frontend/src/lib/supabaseAuth.ts follows: a
+          # legacy anon key is a JWT and goes on apikey and Authorization; every sb_ key goes on
+          # apikey alone, because it is not a JWT and whatever verifies one as a JWT rejects it. An
+          # sb_secret_ key bypasses row-level security. The frontend build refuses one, but only
+          # after this job has put it on the Lambda -- so it is refused here, before anything has.
+          if [[ "${SUPABASE_ANON_KEY}" =~ ^[[:space:]]*sb_secret_ ]]; then
+            fail "Secret key in SUPABASE_ANON_KEY" "SUPABASE_ANON_KEY holds a Supabase secret key (sb_secret_...), which bypasses row-level security. Put the publishable key (sb_publishable_...) there instead. Nothing in AWS has been changed."
+          fi
+          umask 077
+          headers="$(mktemp "${RUNNER_TEMP}/supabase-headers.XXXXXXXX")"
+          body="$(mktemp "${RUNNER_TEMP}/schema-versions.XXXXXXXX")"
+          trap 'rm -f "${headers}" "${body}"' EXIT
+          # printf is a builtin: the key never appears in a process's arguments.
+          printf 'apikey: %s\nAccept: application/json\n' "${SUPABASE_ANON_KEY}" > "${headers}"
+          if [[ "${SUPABASE_ANON_KEY}" != sb_* ]]; then
+            printf 'Authorization: Bearer %s\n' "${SUPABASE_ANON_KEY}" >> "${headers}"
+          fi
+
+          # GET, because the function is STABLE: PostgREST runs it in a read-only transaction.
+          endpoint="${SUPABASE_URL%/}/rest/v1/rpc/schema_versions"
+          attempts=3
+          for (( attempt = 1; attempt <= attempts; attempt++ )); do
+            if status="$(curl --silent --max-time 15 --header "@${headers}" \
+              --output "${body}" --write-out '%{http_code}' "${endpoint}")"; then
+              curl_exit=0
+            else
+              curl_exit=$?
+            fi
+            if (( curl_exit == 0 )) && [[ "${status}" != 5?? ]]; then break; fi
+            if (( attempt < attempts )); then
+              echo "Attempt ${attempt}/${attempts}: no usable answer (curl exit ${curl_exit}, HTTP ${status:-000}); retrying in $(( attempt * 5 ))s"
+              sleep $(( attempt * 5 ))
+            fi
+          done
+
+          # PostgREST names its errors with a short code (PGRST202: no such function) and passes
+          # Postgres's SQLSTATE through (42501: permission denied). The code is all that is printed.
+          code="$(jq -r 'if type == "object" then (.code // empty | tostring) else empty end' \
+            "${body}" 2> /dev/null || true)"
+          [[ "${code}" =~ ^[A-Z0-9]{1,10}$ ]] || code=""
+
+          if (( curl_exit != 0 )); then
+            fail "Supabase did not answer" "No response after ${attempts} attempts (curl exit ${curl_exit}). Whether Supabase has ${newest} is unknown, and the deploy does not go ahead on unknown. Nothing in AWS has been changed; re-run it once Supabase answers."
+          fi
+          case "${status}" in
+            200) ;;
+            5??)
+              fail "Supabase is unavailable" "HTTP ${status} after ${attempts} attempts. Whether it has ${newest} is unknown, and the deploy does not go ahead on unknown. Nothing in AWS has been changed; re-run it once Supabase answers."
+              ;;
+            404)
+              if [[ "${code}" == PGRST202 ]]; then
+                fail "Supabase is behind this commit" "Supabase has no public.schema_versions(): 20261201100000_migration_ledger.sql has not been applied, and nothing after it can be checked until it is. Apply it and every later file in supabase/migrations, in filename order, then re-run this workflow (if you applied it moments ago, the API's schema cache may not have reloaded yet: re-run). Nothing in AWS has been changed."
+              fi
+              fail "Unexpected answer from Supabase" "GET /rest/v1/rpc/schema_versions answered HTTP 404 (code ${code:-none}). Is SUPABASE_URL the project URL, https://<ref>.supabase.co? Nothing in AWS has been changed."
+              ;;
+            401 | 403)
+              if [[ "${code}" == 42501 ]]; then
+                fail "anon may not call public.schema_versions()" "Postgres refused it (SQLSTATE 42501). 20261201100000_migration_ledger.sql grants EXECUTE to anon; a later change has taken it away. Nothing in AWS has been changed."
+              fi
+              fail "SUPABASE_ANON_KEY was rejected" "HTTP ${status} (code ${code:-none}). The Lambda would be given the same key and every /api request would fail. Nothing in AWS has been changed."
+              ;;
+            *)
+              fail "Unexpected answer from Supabase" "GET /rest/v1/rpc/schema_versions answered HTTP ${status} (code ${code:-none}). Nothing in AWS has been changed."
+              ;;
+          esac
+
+          if ! applied="$(jq -r '
+              if type == "array" and all(.[]; type == "string" and test("^[0-9]{14}$"))
+              then .[] else error("not a list of versions") end' "${body}" 2> /dev/null)"; then
+            fail "Unexpected answer from Supabase" "public.schema_versions() answered HTTP 200 with something other than a list of 14-digit versions. Nothing in AWS has been changed."
+          fi
+          declare -A recorded=()
+          while IFS= read -r version; do
+            if [[ -n "${version}" ]]; then recorded["${version}"]=1; fi
+          done <<< "${applied}"
+
+          missing=()
+          for version in "${expected[@]}"; do
+            if [[ -z "${recorded[${version}]:-}" ]]; then missing+=("${file_of[${version}]}"); fi
+          done
+          ahead=0
+          for version in "${!recorded[@]}"; do
+            if [[ -z "${file_of[${version}]:-}" ]]; then ahead=$(( ahead + 1 )); fi
+          done
+
+          if (( ${#missing[@]} > 0 )); then
+            list="$(printf '%s, ' "${missing[@]}")"
+            fail "Supabase is behind this commit" "Supabase has not had ${#missing[@]} of the migrations this commit ships: ${list%, }. Apply each one -- paste it into the Supabase SQL editor, in filename order, or run supabase db push -- then re-run this workflow. Nothing in AWS has been changed."
+          fi
+
+          result="all ${#expected[@]} applied, newest ${newest}"
+          if (( ahead > 0 )); then
+            result+="; ${ahead} more applied ahead of this commit"
+          fi
+          echo "Supabase has every migration this commit ships: ${result}."
+          echo "result=${result}" >> "${GITHUB_OUTPUT}"
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
@@ -228,6 +391,8 @@ jobs:
           aws lambda wait function-updated --function-name "${LAMBDA_FUNCTION_NAME}"
 
       - name: Smoke test
+        env:
+          SCHEMA_RESULT: ${{ steps.schema.outputs.result }}
         run: |
           function_url="$(aws lambda get-function-url-config \
             --function-name "${LAMBDA_FUNCTION_NAME}" --query FunctionUrl --output text)"
@@ -332,6 +497,7 @@ jobs:
             echo "| --- | --- |"
             echo "| \`GET /health\` | ok, commit \`${GITHUB_SHA:0:7}\` |"
             echo "| \`GET /health/db\` | ${db_status} (reason: ${db_reason}) |"
+            echo "| Supabase migrations | ${SCHEMA_RESULT:-not checked} |"
             echo "| CORS preflight | \`authorization\` + \`POST\` allowed |"
             echo
           } >> "${GITHUB_STEP_SUMMARY}"

@@ -81,6 +81,10 @@ requirements, not suggestions; a change that weakens one needs the human's agree
   under `backend/src` reads it (a test fails if anything mentions it), `deploy.yml` does not set
   it, and `GET /health/db` probes as `anon`. Maintenance that needs it — the 90-day sweep — runs
   in pg_cron inside Supabase; a future job that needs it gets its own process, never a flag here.
+- **`anon` reaches no table.** Besides read-only helpers it can execute one SECURITY DEFINER
+  function, `public.schema_versions()`, which returns migration versions and nothing else and is
+  called by the deploy, never by a request. `public.begin_request()` stays the only definer
+  function a request runs.
 - **Limits live in the database**, where a forgotten check in a route cannot bypass them: a cap on
   goals per user, on entries per goal, and on the length of every free-text field.
 - **Rate limiting** on writes, keyed by session and by IP, plus Supabase's own anonymous sign-in
@@ -275,9 +279,15 @@ request. Missing or invalid token → 401 with a short reason code; over quota �
   rules that are identical in every field deciding which days they produce.
 
 A schema change an `/api` route depends on must be applied to Supabase **before** the pull request
-needing it merges — the same rule `infra/` follows, and for the same reason: `/health` never
-touches Supabase, so a missing table or view is invisible to every deploy check and the first
-person to find out is a visitor.
+needing it merges — the same rule `infra/` follows. `/health` never touches Supabase, so the deploy
+checks this itself: **every migration records itself** in `public.applied_migrations` as its last
+statement — `insert into public.applied_migrations (version) values ('<its 14-digit prefix>') on
+conflict do nothing;` — and `backend/src/migrations.test.ts` fails a migration that does not.
+Before anything in AWS changes, `deploy.yml` calls `public.schema_versions()` as `anon` and fails,
+naming the files, if the commit ships a migration the database has not recorded; a database ahead
+of the commit passes. It works however a file was applied (SQL editor or `supabase db push`),
+because it never reads `supabase_migrations.schema_migrations`. A deploy that failed it deployed
+nothing: apply what it names, re-run.
 
 Shapes live in `backend/src/types/api.ts` and are the contract the frontend imports:
 `frontend/src/types/api.ts` is the single line `export type * from '../../../backend/src/types/api'`,
@@ -441,25 +451,31 @@ Three things that cost an afternoon and will do so again:
 
 On push to `main`, after the reusable CI workflow passes:
 
-1. Assume `AWS_ROLE_ARN` via OIDC. Derive account ID with `aws sts get-caller-identity`.
-2. `docker buildx build --platform linux/amd64 --provenance=false` the backend with
+1. Before any AWS credentials exist: `GET $SUPABASE_URL/rest/v1/rpc/schema_versions` with
+   `SUPABASE_ANON_KEY` (on `apikey`; a legacy JWT key also as `Authorization: Bearer`; an
+   `sb_secret_` key fails the deploy), and fail unless every `supabase/migrations/*.sql` version in
+   the commit is in the answer. Unset `SUPABASE_*` secrets warn and skip; no answer or a 5xx after
+   three attempts, a rejected key, a missing function or any other answer fail. No AWS call, so no
+   IAM action.
+2. Assume `AWS_ROLE_ARN` via OIDC. Derive account ID with `aws sts get-caller-identity`.
+3. `docker buildx build --platform linux/amd64 --provenance=false` the backend with
    `--build-arg GIT_SHA=<sha>`, push `ECR_REPOSITORY_URI:<sha>`. **On a release merge** — the
    commit changed `backend/package.json`'s version from `HEAD^` — the same push also tags
    `:v<version>`, the form `release.yml` requires of git tags. Lambda is always pointed at the SHA.
    (`--provenance=false` matters: Lambda rejects OCI image indexes with attestations.)
-3. `aws lambda update-function-code --image-uri …:<sha>` → `aws lambda wait function-updated`.
-4. `aws lambda update-function-configuration` to set `SUPABASE_URL` and `SUPABASE_ANON_KEY` from
+4. `aws lambda update-function-code --image-uri …:<sha>` → `aws lambda wait function-updated`.
+5. `aws lambda update-function-configuration` to set `SUPABASE_URL` and `SUPABASE_ANON_KEY` from
    GitHub secrets → wait. The map is replaced whole, so leaving the service-role key out is what
    keeps it off the function.
-5. `aws lambda get-function-url-config` → smoke-test `GET /health`, assert `commit == <sha>`;
+6. `aws lambda get-function-url-config` → smoke-test `GET /health`, assert `commit == <sha>`;
    then assert the returned `Cors` covers every method and header the client sends, and send a
    real `OPTIONS` preflight to confirm the URL itself agrees. Both run **before** the frontend job,
    so a Function URL that cannot serve the app stops the deploy instead of shipping a broken site.
-6. Build frontend with `VITE_API_BASE_URL=<function url>`, `VITE_COMMIT_SHA`, and
+7. Build frontend with `VITE_API_BASE_URL=<function url>`, `VITE_COMMIT_SHA`, and
    `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` (from the existing `SUPABASE_*` secrets — the
    anon key is public by design; `SUPABASE_SERVICE_ROLE_KEY` must never enter a frontend build); `aws s3 sync` to `S3_FRONTEND_BUCKET`
    (hashed `assets/` immutable-cached, `index.html` `no-cache`); stale files removed last.
-7. `aws cloudfront create-invalidation --paths "/*"`.
+8. `aws cloudfront create-invalidation --paths "/*"`.
 
 IAM actions required, each scoped to the specific resource ARN except where AWS requires `*`:
 `ecr:GetAuthorizationToken` (`*`, AWS requirement), `ecr:BatchCheckLayerAvailability`,

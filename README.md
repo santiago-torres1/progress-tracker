@@ -201,19 +201,22 @@ pushed); and both Terraform roots are `fmt`-checked and validated. **CI never ap
 
 Every push to `main` runs `.github/workflows/deploy.yml`, which re-runs all of CI and then:
 
-1. Authenticates to AWS with **GitHub OIDC** — a short-lived token exchanged for the IAM role in
+1. Asks Supabase which migrations it has had (`public.schema_versions()`, with the anon key) and
+   **fails before touching AWS if the commit ships one it has not** — see
+   [`supabase/README.md`](supabase/README.md#every-migration-records-itself).
+2. Authenticates to AWS with **GitHub OIDC** — a short-lived token exchanged for the IAM role in
    `infra/main/github_oidc.tf`. The role trusts only pushes to `main` of this repository.
-2. Builds and pushes the backend image to ECR, tagged with the commit SHA. A release merge — one
+3. Builds and pushes the backend image to ECR, tagged with the commit SHA. A release merge — one
    that changes `backend/package.json`'s version — also tags it `v<version>`, and ECR keeps the
    newest 100 of those so a release can be rolled back to (the recipe is in
    [`CLAUDE.md`](CLAUDE.md), under the deploy contract). The Lambda always runs the SHA.
-3. Points the Lambda at the new image, sets its `SUPABASE_*` environment from GitHub secrets, then
+4. Points the Lambda at the new image, sets its `SUPABASE_*` environment from GitHub secrets, then
    smoke-tests `GET /health` and **fails the deploy unless the live `commit` matches the pushed
    commit**.
-4. Checks that the Function URL's CORS configuration covers every method and header the frontend
+5. Checks that the Function URL's CORS configuration covers every method and header the frontend
    sends, and sends a real preflight to confirm it — so a site that cannot call its own API is
    never published.
-5. Builds the frontend against the Function URL and the public Supabase URL and anon key, uploads
+6. Builds the frontend against the Function URL and the public Supabase URL and anon key, uploads
    it to S3 — hashed assets first, `index.html` last, stale objects deleted only at the end — then
    invalidates CloudFront.
 
@@ -222,7 +225,9 @@ Deploys never run concurrently and are never cancelled midway.
 **Two kinds of change reach production only by hand, and must do so before the pull request that
 needs them merges:** anything under `infra/` (`terraform apply`), and Supabase migrations (see
 [`supabase/README.md`](supabase/README.md#applying-the-migrations)). Neither is visible to
-`GET /health`, so the deploy is otherwise the thing that finds out.
+`GET /health`. A migration that was not applied stops the deploy before it changes anything (step
+1); an `infra/` change that was not applied is still found only where a check happens to cover it,
+as CORS does in step 5.
 
 ### First-time infrastructure setup
 
