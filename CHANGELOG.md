@@ -9,6 +9,77 @@ Release sections are generated from Conventional Commit messages by `npm run rel
 (git-cliff, configured in `cliff.toml`) and may be edited by hand before the release pull request
 is merged. See the [Release Process](README.md#release-process) section of the README.
 
+## [0.5.0] - 2026-12-01
+
+Every goal becomes a glass standing on a shelf, and the water in it becomes water: it rocks, slops
+and throws droplets. The release also closes the list of things that had to be true before it:
+the internet-facing function no longer holds a key that reads everyone's data, accounts left for
+90 days are actually deleted, the deploy refuses a database that is missing a migration, and the
+spend ceiling and the infrastructure's drift are both watched by code rather than by memory.
+
+Versions drop the `-alpha` suffix from here: a `0.x` version already says the app is young.
+
+### Added
+
+- **Every goal is a glass on a shelf, with its words underneath like a label.** Nothing is written
+  on the water any more. Text over liquid had forced the liquid to stay a faint tint so the words
+  stayed readable, ran waterlines through titles and clipped small tiles. A goal's size on the
+  board is now the glass's size.
+- **Water that behaves like water.** The surface is a sum of standing waves whose speed comes from
+  the glass's width and how full it is, so a shallow glass rocks slower, and it is scaled as an
+  8 cm drinking glass at half strength. Violent moments throw droplets that land back in the
+  glass; water is moved, never made. A ticked goal still pours the way it did.
+- **Carry a glass where you want it.** Dragging follows the mouse or finger, the glass lands in the
+  nearest slot, its neighbours slide aside, and the water sloshes as it is carried. On a phone a
+  short hold picks a glass up, so a swipe still scrolls. One drag is one save; Escape puts it back.
+- **A new goal lands on the board** instead of opening its edit panel: the board scrolls to it and
+  it arrives with a ripple of its area's colour.
+- **A new logo**, a glass of teal water, in the top bar, the browser tab and on a phone's home
+  screen, and the front door now pours that same glass.
+
+### Changed
+
+- **Highlights take each goal's area colour**: the ring on a picked-up glass, pressed controls and
+  the arrival ripple. The keyboard focus ring stays one colour everywhere.
+- **The frontend imports the backend's API contract** instead of keeping a 654-line copy of it. A
+  machine comparison found the two identical, so nothing was broken; now nothing can drift.
+
+### Security
+
+- **The serving Lambda no longer holds the Supabase service-role key**, which bypasses row-level
+  security. Its only use there was the public health check, which now asks Supabase with the
+  public key and caches the answer. Images built before this release still require that key, so
+  **this is the oldest release it is safe to roll back to.**
+- **Ready for Supabase's publishable keys**, which replace the legacy ones in early 2027, and the
+  live site already runs on one. A secret key put where the public one belongs is refused, and the
+  deploy will not build it into the site.
+- **Accounts left alone for 90 days are now actually deleted.** The sweep shipped in `0.2.0-alpha`
+  but nothing ever called it; it now runs nightly in Supabase (`pg_cron`, set up on the hosted
+  project rather than in this repository).
+- **The spend ceiling lives in Terraform**: a monthly budget alert for the whole account, which
+  adopted the one made by hand, and reserved concurrency for the Lambda, which stays off until the
+  account's quota is raised.
+
+### Maintenance
+
+- **The deploy refuses a database that is missing a migration.** Every migration now records
+  itself, and before anything in AWS changes the deploy checks that Supabase has every migration
+  the commit ships, naming the ones it does not.
+- **Terraform is planned in CI**: on every pull request that touches `infra/`, and nightly on
+  `main`, failing when AWS and the code disagree. A separate read-only role does it, and only
+  resource names and actions are printed, because the logs are public. It never applies.
+- **Release images are tagged with their version** and kept in ECR; this is the first release
+  whose image will be.
+- Dependencies: `concurrently` 10, the Terraform AWS provider 6.74.
+
+### Documentation
+
+- The README describes what is on `main` and lists future features, including water that feels a
+  phone move and native apps. `CLAUDE.md` and the agents' briefs no longer describe finished work
+  as current.
+
+[0.5.0]: https://github.com/santiago-torres1/progress-tracker/compare/v0.4.1-alpha...v0.5.0
+
 ## [0.4.1-alpha] - 2026-09-29
 
 The product introduces itself: it has a name, a front door, a mark, and text written by somebody

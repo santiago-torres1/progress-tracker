@@ -82,8 +82,11 @@ jobs:
             exit 1
           fi
 
+          # Every 0.x release is a pre-release on GitHub, and so is any version with a suffix
+          # (1.0.0-rc.1). From 0.5.0 versions carry no -alpha: a 0.x version already says the app is
+          # young, and this keeps GitHub saying so too until 1.0.0, when the app is real and public.
           prerelease=false
-          if [[ "${version}" == *-* ]]; then
+          if [[ "${version}" == *-* || "${version}" == 0.* ]]; then
             prerelease=true
           fi
           {
