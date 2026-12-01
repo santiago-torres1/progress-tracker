@@ -109,3 +109,103 @@ variable "create_github_oidc_provider" {
   type        = bool
   default     = true
 }
+
+# --- Spend ceiling: budget.tf, and reserved concurrency in lambda.tf -------------
+
+variable "budget_alert_emails" {
+  description = <<-EOT
+    REQUIRED. Who the monthly budget (budget.tf) emails. There is deliberately no usable default: a budget that notifies nobody is not an alarm.
+    Set it in infra/main/terraform.tfvars, which is gitignored. This repository is public, so an address never goes in a committed file:
+      budget_alert_emails = ["you@your-domain"]
+  EOT
+  type        = list(string)
+  # null rather than no default at all: an unset value then fails the plan
+  # with the message below, instead of an interactive prompt that expects HCL
+  # list syntax (or, with -input=false, a bare "No value for required
+  # variable"). coalesce() below turns the null into an empty list.
+  default = null
+
+  validation {
+    condition     = length(coalesce(var.budget_alert_emails, [])) > 0
+    error_message = "budget_alert_emails is not set, so the budget would alert nobody. Put it in infra/main/terraform.tfvars (gitignored; this repository is public, so never in a committed file), e.g. budget_alert_emails = [\"you@your-domain\"]. See terraform.tfvars.example."
+  }
+
+  validation {
+    condition     = length(coalesce(var.budget_alert_emails, [])) <= 10
+    error_message = "budget_alert_emails can hold at most 10 addresses: AWS Budgets allows 10 email subscribers per notification."
+  }
+
+  validation {
+    condition = alltrue([
+      for address in coalesce(var.budget_alert_emails, []) :
+      can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", address))
+    ])
+    error_message = "Every entry in budget_alert_emails must be one email address (name@domain.tld)."
+  }
+
+  # The example address in terraform.tfvars.example is on a reserved domain
+  # (RFC 2606). Copying that file without editing it must fail here rather
+  # than create a budget that mails a domain nobody reads.
+  validation {
+    condition = alltrue([
+      for address in coalesce(var.budget_alert_emails, []) :
+      !can(regex("(?i)@example\\.(com|net|org)$", address))
+    ])
+    error_message = "budget_alert_emails still holds the placeholder from terraform.tfvars.example. Replace it with an address somebody reads."
+  }
+}
+
+variable "budget_name" {
+  description = <<-EOT
+    Leave unset on a fresh account: budget.tf creates "<project_name>-<environment>-monthly-cost".
+    Set it to the EXACT name of a cost budget that already exists in this account (one made by hand in the console) and Terraform ADOPTS that budget, so the plan says "will be imported", instead of creating a second one alerting on the same spend.
+    Keep it set afterwards. AWS cannot rename a budget, so changing or removing this replaces the budget.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    # AWS allows 1-100 characters and forbids ":" and "\". ":" also separates
+    # the two halves of the import ID in budget.tf.
+    condition     = var.budget_name == null || can(regex("^[^:\\\\]{1,100}$", var.budget_name))
+    error_message = "budget_name must be 1-100 characters with no \":\" or \"\\\", exactly as the budget is named in the AWS console."
+  }
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly spend for the whole AWS account, in USD, that the budget (budget.tf) alerts against. Keep it well above a normal month's bill, so that every alert means something changed."
+  type        = number
+  default     = 5
+  nullable    = false
+
+  validation {
+    condition     = var.monthly_budget_usd > 0
+    error_message = "monthly_budget_usd must be greater than 0."
+  }
+}
+
+variable "lambda_reserved_concurrency" {
+  description = <<-EOT
+    Reserved concurrency for the backend Lambda: the most copies of it that may run at once, which caps how fast abuse can spend money.
+    -1 (the default, and the AWS provider's own default) reserves nothing, so the function shares the account's pool.
+    0 throttles every invocation: the API answers nothing. It is the emergency stop.
+    Any value from 1 up fails to apply until the account's Lambda "Concurrent executions" quota is raised above 10. README, "Spend ceiling", has the quota request and the number to use.
+  EOT
+  type        = number
+  default     = -1
+  nullable    = false
+
+  validation {
+    # The upper bound is a guard, not an AWS limit: past 100 this stops being
+    # a ceiling worth the name for one small app. Raise it deliberately.
+    condition = (
+      var.lambda_reserved_concurrency == -1 ||
+      (
+        var.lambda_reserved_concurrency >= 0 &&
+        var.lambda_reserved_concurrency <= 100 &&
+        floor(var.lambda_reserved_concurrency) == var.lambda_reserved_concurrency
+      )
+    )
+    error_message = "lambda_reserved_concurrency must be -1 (unreserved), 0 (throttle everything) or a whole number from 1 to 100."
+  }
+}

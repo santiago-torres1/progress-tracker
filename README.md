@@ -237,6 +237,9 @@ terraform -chdir=infra/bootstrap init
 terraform -chdir=infra/bootstrap apply
 terraform -chdir=infra/bootstrap output -raw backend_hcl > infra/main/backend.hcl
 
+# 0b. Budget recipients: a gitignored file, and every plan fails without them
+cp infra/main/terraform.tfvars.example infra/main/terraform.tfvars   # then set budget_alert_emails
+
 # 1. Main stack, pass 1: the ECR repository only
 terraform -chdir=infra/main init -backend-config=backend.hcl
 terraform -chdir=infra/main apply -target=aws_ecr_repository.backend
@@ -261,6 +264,14 @@ terraform -chdir=infra/main output -json github_secrets \
 Keep `infra/bootstrap/terraform.tfstate` safe — it is gitignored and stays on your machine.
 Losing it deletes nothing; the resources can be re-imported.
 
+**On a new machine, with the stack already live,** only `infra/main` needs setting up, and two
+gitignored files come with it: `infra/main/backend.hcl` (copy `backend.hcl.example` and put in the
+account ID and region) and `infra/main/terraform.tfvars` (copy the example; it holds the budget's
+recipients and `budget_name`). Sign in with AWS CLI v2 and `export AWS_PROFILE=<profile>` so
+Terraform uses the same credentials, then `init -backend-config=backend.hcl` and `plan`. A plan
+that wants to replace or destroy anything beyond what the pull request in front of you changes
+means the code and AWS have drifted, or `backend.hcl` points at the wrong state: stop there.
+
 ### Required GitHub secrets
 
 All eight must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
@@ -276,6 +287,62 @@ service-role key bypasses row-level security, and nothing holds it — not the L
 browser, not the deploy. `SUPABASE_ANON_KEY` holds the publishable key (`sb_publishable_…`); a legacy
 `anon` key works too, and the frontend sends each the way Supabase expects. Never put a secret key
 (`sb_secret_…`) there: the deploy fails rather than build it into the site.
+
+### Spend ceiling
+
+The Function URL is public, so anyone can make the account spend money. Two things in `infra/main`
+bound that:
+
+- **A monthly AWS Budgets alert** (`budget.tf`): $5 for the whole account (`monthly_budget_usd`),
+  counted gross of credits and refunds. It emails when the forecast passes 100%, and when actual
+  spend passes 50% and 100%. It stops nothing, and budget data lags by hours; it is how you find
+  out.
+- **Reserved concurrency** on the Lambda (`lambda_reserved_concurrency`): at most that many copies
+  run at once, so a flood is throttled instead of scaling the bill.
+
+**Who gets the email.** `budget_alert_emails` has no usable default, and the plan fails until it
+is set. Put it in `infra/main/terraform.tfvars`, which is gitignored. Never put it in a committed
+file: the repository is public.
+
+**The budget made by hand.** The live account already has a $5 budget made in the console. Terraform
+adopts it rather than running two: add `budget_name = "<its exact name>"` to `terraform.tfvars`,
+and the plan imports it instead of creating a second one. This lists the names (read-only):
+
+```bash
+aws budgets describe-budgets --account-id "$(aws sts get-caller-identity --query Account --output text)" \
+  --query 'Budgets[].[BudgetName,BudgetLimit.Amount]' --output text
+```
+
+Check that the plan says `aws_budgets_budget.monthly_cost will be imported`. If it says
+`will be created` or `must be replaced`, the name did not match: stop. Keep the line afterwards,
+because a budget cannot be renamed and removing it would replace the budget. On a fresh account,
+leave `budget_name` out and the budget is created as `progress-tracker-alpha-monthly-cost`.
+
+**Reserved concurrency needs a quota increase first.** This account's Lambda concurrency quota is
+10, and AWS refuses any reservation that leaves less than its minimum unreserved — on an account
+whose quota is 10, that minimum is all of it. So `lambda_reserved_concurrency` defaults to `-1`
+(reserve nothing), and today the account's own cap of 10 is the ceiling. That cap rises as the
+account ages, **and when it does, nothing bounds spend until a reservation is applied.**
+
+1. Check the quota (read-only): `aws lambda get-account-settings --query AccountLimit.ConcurrentExecutions`
+2. Request 1,000, the standard default: Service Quotas → AWS Lambda → **Concurrent executions**
+   (`L-B99A9384`) → Request increase at account level. Requesting costs nothing, and neither does
+   reserved concurrency; provisioned concurrency is the billed feature.
+3. When it is granted, set `lambda_reserved_concurrency = 10` in `terraform.tfvars` and apply the
+   same day.
+
+**Why 10.** It is the ceiling the app has run under since launch, so it is known to be enough: a
+board load is a session read and a handful of parallel requests of a few hundred milliseconds, so
+ten copies serve dozens of people at once, and fewer throttles ordinary use because a cold start
+holds a slot for a second or more. Ten copies at 512 MB kept busy all day come to about $7 of
+compute (10 × 0.5 GB × 86,400 s × $0.0000166667 per GB-second) and the budget hears about it on
+day one; unreserved at a quota of 1,000, the same arithmetic gives about $700 a day. The price of
+any cap is that one abuser who fills it starves everyone else — the rate limiter runs inside the
+function, so it cannot keep a flood from taking the slots. For a personal app an outage during an
+attack is the cheaper failure; the fix for starvation is putting the URL behind CloudFront and WAF.
+
+**Emergency stop.** `lambda_reserved_concurrency = 0`, applied, throttles every invocation: the API
+answers nothing and the frontend still loads. Put the number back to resume.
 
 ### Recommended branch protection (set these by hand in GitHub's UI)
 
@@ -323,11 +390,10 @@ Release are the record of what that version contains.
 
 Roughly in priority order:
 
-| Limitation                                              | Detail                                                                                                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **The legacy Supabase keys are still switched on**      | The app runs on the publishable key, but the legacy `anon` and `service_role` keys keep working until they are turned off in the dashboard, and a copy of the service-role key sits in older Terraform state versions. Move to the new JWT signing keys, wait an hour, then turn the legacy keys off; Supabase retires them in early 2027. |
-| **The spend ceiling is not in Terraform**               | Abuse is bounded today by the account's Lambda concurrency cap of 10 and a $5 AWS Budgets alarm set up by hand. The cap rises as the account ages.                                                                                                                                                                                         |
-| **The Function URL is public at the AWS level**         | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                                                                                                            |
-| **Release images expire until `infra/main` is applied** | Release merges tag their image `v<version>`, but the ECR rule that keeps those images reaches AWS only through a `terraform apply`; until then the old keep-10 rule expires them like any other. `0.4.1-alpha` predates the tags and carries only its SHA.                                                                                 |
-| **No staging, no custom domain, single region**         | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                                                                                                               |
-| **CloudFront's SPA fallback masks 404s**                | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                                                                                                         |
+| Limitation                                                  | Detail                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **The legacy Supabase keys are still switched on**          | The app runs on the publishable key, but the legacy `anon` and `service_role` keys keep working until they are turned off in the dashboard, and a copy of the service-role key sits in older Terraform state versions. Move to the new JWT signing keys, wait an hour, then turn the legacy keys off; Supabase retires them in early 2027. |
+| **The concurrency half of the spend ceiling is not on yet** | `lambda_reserved_concurrency` stays `-1` until the account's Lambda quota is raised above 10 (see [Spend ceiling](#spend-ceiling)). Until then the account's own cap of 10 is the bound, and when AWS raises that cap as the account ages, nothing bounds spend until the reservation is applied.                                          |
+| **The Function URL is public at the AWS level**             | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                                                                                                            |
+| **No staging, no custom domain, single region**             | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                                                                                                               |
+| **CloudFront's SPA fallback masks 404s**                    | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                                                                                                         |
