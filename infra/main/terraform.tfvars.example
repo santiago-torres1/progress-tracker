@@ -20,6 +20,11 @@ budget_alert_emails = ["you@example.com"]
 # budget_name = "My Monthly Cost Budget"
 
 # --- Optional: each line is commented out at its default. None is secret. ---
+#
+# Prefer changing a default in variables.tf (by pull request) to setting one
+# here: the nightly drift check in CI (terraform-plan.yml) cannot read this
+# file, so a value set only here shows up as drift every night. The budget's
+# two values above are the exception, mirrored in the BUDGET_* secrets.
 
 # aws_region                  = "us-east-1"
 # project_name                = "progress-tracker"
@@ -43,5 +48,6 @@ budget_alert_emails = ["you@example.com"]
 # monthly_budget_usd          = 5
 # Reserved concurrency: -1 reserves nothing, 0 throttles everything (the
 # emergency stop). Any reservation fails until the account's Lambda
-# "Concurrent executions" quota is raised above 10; then set 10.
+# "Concurrent executions" quota is raised above 10; then change the default
+# in variables.tf to 10 by pull request, rather than setting it here.
 # lambda_reserved_concurrency = -1

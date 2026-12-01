@@ -6,6 +6,7 @@
 #                   (READ ITS HEADER: first-time setup needs two applies)
 #   frontend.tf     private S3 bucket + CloudFront (OAC) for the SPA
 #   github_oidc.tf  GitHub Actions OIDC provider + least-privilege deploy role
+#   github_plan.tf  read-only role for terraform-plan.yml (PR plans, nightly drift)
 #   budget.tf       monthly AWS Budgets alert (the spend ceiling's alarm; the
 #                   other half is the Lambda's reserved concurrency)
 #   outputs.tf      values for GitHub secrets
