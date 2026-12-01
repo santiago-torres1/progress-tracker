@@ -39,17 +39,23 @@ persistent frame (top bar, collapsible column, drawer on a phone), a profile pag
 glass" visual pass, and a real liquid in the glasses. **`0.3.1-alpha`** followed it: deletable
 days, one repeat rule saved once, and water that moves like water.
 
-**`0.4.0` / `0.4.1-alpha` — the product introduces itself — is done, live and tagged
-(`v0.4.1-alpha`).** A name and a mark, every word rewritten by somebody with a voice, a front door
-for people who have never seen it, and light in the water.
+**`0.4.0` / `0.4.1-alpha` — the product introduces itself — is done and live.** A name and a mark,
+every word rewritten by somebody with a voice, a front door for people who have never seen it, and
+light in the water.
 
-**On `main`, unreleased, for `0.5.0-alpha`: the tiles become glasses, and the water is
-replaced.** Every goal is a glass standing on a shelf with its words underneath; nothing is
-written on the water any more. The water is a new model — a modal slosh that breaks into droplets
-on violent moments — chosen on the bench as an 8 cm drinking glass at strength 0.5. Since then: a
-new logo (teal water, `--logo-*`), the front door pours that same glass, and a dragged glass
-follows the hand with its water moving. Before the release: the security items in the README's
-"Known limitations", which are the pre-`0.5.0` checklist.
+**`0.5.0` — the tiles become glasses, and the water is replaced — is done and live.**
+Every goal is a glass standing on a shelf with its words underneath; nothing is written on the
+water any more. The water is a modal slosh that breaks into droplets on violent moments, chosen on
+the bench as an 8 cm drinking glass at strength 0.5. A dragged glass follows the hand with its
+water moving; a new logo (teal water, `--logo-*`); the front door pours the same glass. It also
+closed the pre-release security list: the service-role key is off the serving Lambda, the 90-day
+sweep runs in `pg_cron`, the publishable Supabase key is live, the deploy refuses a database
+missing a migration, and the budget, reserved concurrency and drift checks live in Terraform and
+CI.
+
+**Still open after `0.5.0`:** reserved concurrency waits on the account's Lambda quota being
+raised (README, "Spend ceiling"); Supabase's JWT signing keys, then turning the legacy keys off,
+before early 2027.
 
 **Product rules that the code must not quietly break:**
 
@@ -427,8 +433,7 @@ Its fill alphas live in `GoalGlass.css`, which cannot import a number, so `still
 reads that stylesheet and pins each one to the painter's constant. The liquid's numbers exist in
 three places — `--liquid-*` / `--vessel-*` in `tokens.css`, and the jsdom fallbacks
 `LIQUID_STOPS` (`liquidPaint.ts`) and `VESSEL_FALLBACK` (`vessel.ts`) — and a change to one is a
-change to all three. `--tint-*` is the old water's and is still read by `EntryBar`, `CalendarMonth`
-and the front door's hero glass.
+change to all three. `--tint-*` is the old water's and is still read by `EntryBar` and `CalendarMonth`.
 
 **The bench.** `lab.html` drives the model with scripted gestures (pour, drag, flick, shake, yank,
 lift); `?strip=<gesture>` freezes a gesture at several moments in one picture, `?t=` freezes one
@@ -529,7 +534,7 @@ Constraints that break deploys if ignored (learned while writing `infra/main`):
 ```bash
 REPO_URL="$(terraform -chdir=infra/main output -raw ecr_repository_url)"
 FN="$(terraform -chdir=infra/main output -raw lambda_function_name)"
-aws lambda update-function-code --function-name "$FN" --image-uri "$REPO_URL:v0.5.0-alpha" \
+aws lambda update-function-code --function-name "$FN" --image-uri "$REPO_URL:v0.5.0" \
   --query LastUpdateStatus --output text      # the full response includes env var values
 aws lambda wait function-updated --function-name "$FN"
 ```
@@ -609,11 +614,14 @@ sees, so it must be a Conventional Commit: `type(optional-scope): summary`, with
 Changed, `docs` → Documentation, everything else → Maintenance (`cliff.toml`). `!` or a
 `BREAKING CHANGE:` footer flags a break.
 
-**SemVer, starting at `0.1.0-alpha`.** While pre-1.0 and alpha: `0.1.1-alpha`, `0.1.0-alpha.1`,
-etc. (`-alpha` sorts before `-alpha.1`). Move to `0.2.0-alpha` at a milestone, `1.0.0` when the app
-is real and public. The version lives in three `package.json` files plus their lockfiles — always
-change it with `npm run release:prepare`, never by hand. `GET /health` reports it, so it is the
-deployed artifact's identity.
+**SemVer, starting at `0.1.0-alpha`; from `0.5.0` there is no `-alpha` suffix.** A `0.x`
+version already says the app is young and its API may change, so the suffix added nothing. Bump
+the minor version for a release with features (`0.6.0`) and the patch for one with only fixes
+(`0.5.1`); `1.0.0` is when the app is real and public. A pre-release suffix (`0.6.0-rc.1`) is only
+for a build deliberately not final. `release.yml` marks every `0.x` release, and any version with a
+suffix, as a pre-release on GitHub. The version lives in three `package.json` files plus their lockfiles — always change it
+with `npm run release:prepare`, never by hand. `GET /health` reports it, so it is the deployed
+artifact's identity.
 
 **Releasing** (details in `README.md#release-process`):
 

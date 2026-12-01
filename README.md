@@ -11,9 +11,9 @@ wherever the two disagree.
 
 ## Status
 
-**`0.4.1-alpha` is the latest release, and `main` is live ahead of it.** Merging to `main` deploys
-automatically, and the deploy fails unless the live `GET /health` reports the commit that was
-pushed.
+**`0.5.0` is live.** Merging to `main` deploys automatically, and the deploy fails unless
+the live `GET /health` reports the commit that was pushed. What changed in each release is in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 What a visitor can do today:
 
@@ -31,17 +31,6 @@ What a visitor can do today:
   rule never rewrites days already lived.
 - **Four pages:** the board, the calendar, "My full glasses" (finished goals — a shelf, not a trophy
   cabinet) and a profile with plain facts, time zone and week start.
-
-**On `main` since `0.4.1-alpha`, to be released as `0.5.0-alpha`:**
-
-- Every goal is a glass on a shelf; nothing is written on the water any more.
-- The water is a sloshing model that breaks into droplets on violent moments.
-- A new logo in the top bar, the browser tab and on a phone's home screen.
-- The front door pours the same glass.
-- Dragging follows the hand; highlights take each goal's area colour; a new goal lands on the
-  board instead of opening its edit panel.
-- The serving Lambda no longer holds Supabase's service-role key, and runs on the new publishable
-  key; the frontend and backend compile against one API contract.
 
 What is not built yet is under [Future features](#future-features).
 
@@ -400,7 +389,7 @@ pull request can be opened.
 
 ## Release process
 
-Versions follow SemVer, starting at `0.1.0-alpha`, and the version in `package.json` is what
+Versions follow SemVer, starting at `0.1.0-alpha` and without the `-alpha` suffix from `0.5.0` on, and the version in `package.json` is what
 `GET /health` reports — so a release is a real, checkable claim about what is live. Work reaches
 `main` through squash-merged pull requests whose titles are Conventional Commits
 (`pr-title.yml` enforces it); git-cliff builds the changelog from those titles.
@@ -419,7 +408,7 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 Pushing the tag runs `.github/workflows/release.yml`, which verifies the tag is valid SemVer,
 matches all three `package.json` versions, and points at a commit on `main` (i.e. one that was
 actually deployed), then publishes a GitHub Release from the `CHANGELOG.md` section — marked as a
-pre-release while the version has an `-alpha` suffix.
+pre-release for every `0.x` version and for any version with a suffix (`1.0.0-rc.1`).
 
 **A tag does not deploy anything.** The commit went live when its pull request merged; the tag and
 Release are the record of what that version contains.

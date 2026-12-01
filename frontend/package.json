@@ -1,7 +1,7 @@
 {
   "name": "progress-tracker-frontend",
   "private": true,
-  "version": "0.4.1-alpha",
+  "version": "0.5.0",
   "type": "module",
   "engines": {
     "node": ">=22.12"
