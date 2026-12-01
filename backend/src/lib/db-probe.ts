@@ -18,13 +18,20 @@ import { TimeoutError, withTimeout } from './timeout.js';
  * (20260917100400) is `select interval '90 days'`: IMMUTABLE, no table, no argument, and a value
  * that is public anyway, so `anon` reading it discloses nothing.
  *
- * Why it, and why `anon` can reach it at all. In supabase/migrations `anon` holds exactly one
- * explicit privilege — USAGE on schema public — and satisfies no row-level security policy, so it
- * reads zero rows of every table (whatever Supabase's own default grants add, and nothing here
- * relies on those). What it does keep is PostgreSQL's default EXECUTE-to-PUBLIC on every function
- * nobody revoked it from. Every callable function that writes is revoked; the read-only helpers
- * (this one, usage_limit(), recurrence_horizon_days(), current_today(), ...) are not, and this is
- * the most harmless of them: it reads nothing and depends on nobody.
+ * Why it, and why `anon` can reach it at all. In supabase/migrations `anon` holds two explicit
+ * privileges — USAGE on schema public, and EXECUTE on public.schema_versions(), which deploy.yml
+ * calls (20261201100000) — and satisfies no row-level security policy, so it reads zero rows of
+ * every table (whatever Supabase's own default grants add, and nothing here relies on those). What
+ * it does keep is PostgreSQL's default EXECUTE-to-PUBLIC on every function nobody revoked it from.
+ * Every callable function that writes is revoked; the read-only helpers (this one, usage_limit(),
+ * recurrence_horizon_days(), current_today(), ...) are not, and this is the most harmless of them:
+ * it reads nothing and depends on nobody.
+ *
+ * Not schema_versions(), although calling it would prove the same path. It is SECURITY DEFINER,
+ * and this endpoint is public and unthrottled; begin_request() stays the only definer function a
+ * request runs. Nor does this endpoint report the schema: the image does not contain
+ * supabase/migrations, so it could say which versions the database has but not whether that is
+ * enough. The deploy, which has the commit's files, is where that comparison is made.
  *
  * What a success proves: the URL resolves, Supabase's gateway accepts the anon key, PostgREST is
  * up and verified the key, Postgres executed a statement, and the migrations are applied — the

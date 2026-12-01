@@ -8,6 +8,13 @@ and Phase 2 (the goal catalogue and the writes), then `0.3.0-alpha`'s profile fa
 immutable: never edit one in place again.** The `20260924*` file is `0.3.1-alpha` and has **not**
 been applied; applying it is a human decision (see [Applying](#applying-the-migrations)).
 
+**From `20261201100000_migration_ledger.sql` on, the database is the record, not this paragraph.**
+`select public.schema_versions();` lists every migration it has had, every migration records
+itself there as its last statement, and the deploy refuses a commit that ships one the database
+has not had — see [Every migration records itself](#every-migration-records-itself). The ledger
+file has not been applied yet; it refuses to apply on a database missing any file before it, and
+names them, which also settles whether the sentence about `20260924*` above is still true.
+
 | Path                                                   | What it is                                                           |
 | ------------------------------------------------------ | -------------------------------------------------------------------- |
 | `migrations/20260916090000_init_types_and_helpers.sql` | enums + table-independent functions                                  |
@@ -27,6 +34,7 @@ been applied; applying it is a human decision (see [Applying](#applying-the-migr
 | `migrations/20260918100200_write_rpcs.sql`             | the write functions behind completions, measurements and rules       |
 | `migrations/20260923100000_session_overview.sql`       | `session_overview` — the profile page's facts                        |
 | `migrations/20260924100000_delete_occurrence.sql`      | `delete_occurrence()` — removing one day, and keeping it removed     |
+| `migrations/20261201100000_migration_ledger.sql`       | `applied_migrations` + `schema_versions()`: which files it has had   |
 | `maintenance/`                                         | one-off cleanup scripts a human runs; never migrations               |
 | `tests/delete_occurrence.sql`                          | runnable assertions that a deleted day stays deleted                 |
 | `seed.sql`                                             | eight demo goals, local development only                             |
@@ -988,9 +996,48 @@ in the repo schedules it today.
 
 The `20260916*` through `20260923*` files are already applied to the hosted project. The
 `20260924*` file is not, and `DELETE /api/goals/:goalId/occurrences/:entryId` returns a 503 until
-it is: the route calls `public.delete_occurrence()`, and **that call is invisible to `/health`** —
-the deploy will go green against a database where nobody can remove a day. Apply it before the
-pull request that needs it merges, the same rule `infra/` changes follow.
+it is: the route calls `public.delete_occurrence()`, and **that call is invisible to `/health`**.
+Apply a migration before the pull request that needs it merges, the same rule `infra/` changes
+follow — and from `20261201100000` on, the deploy checks that you did.
+
+### Every migration records itself
+
+Which migrations the hosted database has had is recorded **in the database**: not in this file,
+and not in the CLI's `supabase_migrations.schema_migrations`, which pasting into the SQL editor
+never writes. `20261201100000_migration_ledger.sql` creates `public.applied_migrations` and records
+the seventeen files before it — each only after finding an object that file created; if any is
+missing it applies nothing and names them — and from it on, **every migration ends with this line,
+its own version in it**:
+
+```sql
+insert into public.applied_migrations (version) values ('20261215090000') on conflict do nothing;
+```
+
+Last, because execution stops at the first error however a file is applied, so a file that fails
+part-way records nothing. Pasting a file twice records it once. `backend/src/migrations.test.ts`
+fails the pull request whose migration does not end that way, records another file's version, or
+is dated before the ledger.
+
+It is a set, not "the newest version", on purpose. With two branches each carrying a migration, a
+single number goes backwards when the older file is applied second, and passes when the older one
+is never applied at all; a set has neither problem.
+
+**The deploy refuses a database that is behind.** Before it changes anything in AWS, `deploy.yml`
+calls `public.schema_versions()` as `anon` (`GET /rest/v1/rpc/schema_versions`, with the
+`SUPABASE_*` secrets) and fails, naming the files, if any migration in the commit is not recorded.
+A database **ahead** of the commit passes — that is a migration applied for a pull request that has
+not merged yet. So the order is: apply the migration, then merge. A deploy that failed this way
+deployed nothing; apply what it names and re-run the workflow. If Supabase does not answer, the
+deploy fails too, rather than go ahead not knowing; with the secrets unset it warns and skips, like
+every other Supabase step.
+
+Ask the database yourself at any time:
+
+```sql
+select public.schema_versions();
+```
+
+### How to apply them
 
 Nothing in `maintenance/` is ever applied this way. Those are one-off scripts a human runs against
 one project on purpose; see `maintenance/README.md`.
@@ -1006,7 +1053,10 @@ supabase link --project-ref <ref>
 supabase db push             # migrations only; seed.sql is never pushed
 ```
 
-Without the CLI, paste the unapplied migration files into the SQL editor **in filename order**.
+Without the CLI, paste the unapplied migration files into the SQL editor **in filename order**;
+`select public.schema_versions();` says which those are. Paste and run each file whole. Sent as one
+batch, PostgreSQL runs it as one transaction, so a file that fails applies nothing; and because the
+record is its last statement, a file that fails part-way never records itself in any case.
 
 Two things `db push` cannot do, and should not:
 
