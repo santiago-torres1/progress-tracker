@@ -36,7 +36,8 @@ What is not built yet is under [Future features](#future-features).
 
 ## Future features
 
-Not built yet, roughly in the order they are likely to arrive:
+Not built yet. The agreed order — a UI/UX revamp across `0.6.x`, then permanent accounts in
+`0.7.0` — and a brief for each version are in [`docs/roadmap.md`](docs/roadmap.md).
 
 - **Permanent accounts.** Turning an anonymous board into a real account (email or OAuth) keeping
   every row. It comes before anything that puts the same person on a second device.
@@ -133,6 +134,29 @@ npm run dev                                  # backend on :3001 + frontend on :5
 Open <http://localhost:5173>. Vite proxies `/health` and `/api` to the local backend, so the browser
 sees one origin and no CORS is involved. Using the app needs a Supabase project with the migrations
 applied; without one, `GET /health` still passes and `GET /health/db` reports `unconfigured`.
+
+### Working from a new machine or a cloud session
+
+Everything a session needs is in the repository except credentials. In order:
+
+1. **Read [`CLAUDE.md`](CLAUDE.md), then [`docs/roadmap.md`](docs/roadmap.md).** The roadmap holds
+   what is decided, what comes next, and what is true of the live system but invisible here.
+   The agents in `.claude/agents/` travel with the repository; Claude's memory does not.
+2. **Tools:** Node.js 22, then `gh auth login` (the device-code flow works without a browser on the
+   machine) and `npm run setup`.
+3. **Run the app:** the two `.env` files above. `SUPABASE_URL` and the key are in the Supabase
+   dashboard under Project Settings → API Keys; use the **publishable** key (`sb_publishable_…`),
+   never a secret one. Pointed at the live project, local use creates real anonymous accounts
+   there, swept after 90 days like any other.
+4. **Look at it:** `CLAUDE.md`, "Screens, and looking at them". Under WSL it drives the Windows
+   Chrome; on Linux or a cloud instance it needs a headless Chromium installed once.
+5. **Only to change AWS:** AWS CLI v2 signed in (`aws configure sso`, then
+   `aws sso login --use-device-code` where no browser opens), `export AWS_PROFILE=<profile>`, and
+   the two gitignored Terraform files — see "On a new machine" under
+   [First-time infrastructure setup](#first-time-infrastructure-setup). Terraform is applied by a
+   person, never by CI.
+6. **Only to change the database:** the Supabase SQL editor. Every migration records itself and is
+   pasted there before its pull request merges ([`supabase/README.md`](supabase/README.md)).
 
 ### Pages for looking at the app (dev only, never in the production build)
 
