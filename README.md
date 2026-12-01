@@ -264,6 +264,10 @@ curl -s "$(terraform -chdir=infra/main output -raw lambda_function_url)health"
 terraform -chdir=infra/main output -json github_secrets \
   | jq -r 'to_entries[] | "\(.key)\t\(.value)"' \
   | while IFS=$'\t' read -r name value; do gh secret set "$name" --body "$value"; done
+
+# 5. The plan workflow's budget secrets (AWS_PLAN_ROLE_ARN came with step 4)
+gh secret set BUDGET_ALERT_EMAILS   # the same addresses as terraform.tfvars, as JSON: ["you@your-domain"]
+gh secret set BUDGET_NAME           # only if terraform.tfvars sets budget_name: paste it exactly
 ```
 
 Keep `infra/bootstrap/terraform.tfstate` safe — it is gitignored and stays on your machine.
@@ -279,13 +283,15 @@ means the code and AWS have drifted, or `backend.hcl` points at the wrong state:
 
 ### Required GitHub secrets
 
-All eight must exist, or the deploy fails at role assumption. The AWS account ID is deliberately
+The deploy needs the eight in the first two rows, or it fails at role assumption; the last row is
+for the plan workflow only. The AWS account ID is deliberately
 **not** stored — it is derived at runtime.
 
-| Secret                                                                                                                         | Where it comes from                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`, `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID` | `terraform -chdir=infra/main output -json github_secrets` (step 4 above) |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`                                                                                            | Supabase dashboard → Project Settings → API                              |
+| Secret                                                                                                                         | Where it comes from                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`, `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID` | `terraform -chdir=infra/main output -json github_secrets` (step 4 above)                      |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`                                                                                            | Supabase dashboard → Project Settings → API                                                   |
+| `AWS_PLAN_ROLE_ARN` (also in `github_secrets`), `BUDGET_ALERT_EMAILS`, `BUDGET_NAME`                                           | the plan workflow only: step 4's output, and the same values as `infra/main/terraform.tfvars` |
 
 The anon key is public by design: it is built into the frontend and set on the Lambda. The
 service-role key bypasses row-level security, and nothing holds it — not the Lambda, not the
@@ -333,8 +339,10 @@ account ages, **and when it does, nothing bounds spend until a reservation is ap
 2. Request 1,000, the standard default: Service Quotas → AWS Lambda → **Concurrent executions**
    (`L-B99A9384`) → Request increase at account level. Requesting costs nothing, and neither does
    reserved concurrency; provisioned concurrency is the billed feature.
-3. When it is granted, set `lambda_reserved_concurrency = 10` in `terraform.tfvars` and apply the
-   same day.
+3. When it is granted, change the default of `lambda_reserved_concurrency` in
+   `infra/main/variables.tf` to `10` in a pull request, then apply it the same day. Not in
+   `terraform.tfvars`: the nightly drift check in CI cannot read that file, so it would report
+   the Lambda as drifted every night.
 
 **Why 10.** It is the ceiling the app has run under since launch, so it is known to be enough: a
 board load is a session read and a handful of parallel requests of a few hundred milliseconds, so
@@ -349,6 +357,30 @@ attack is the cheaper failure; the fix for starvation is putting the URL behind 
 **Emergency stop.** `lambda_reserved_concurrency = 0`, applied, throttles every invocation: the API
 answers nothing and the frontend still loads. Put the number back to resume.
 
+### Terraform plans in CI
+
+`.github/workflows/terraform-plan.yml` plans `infra/main` with a read-only role
+(`infra/main/github_plan.tf`) and never applies. It shows **no values**, because this repository's
+logs are public: only resource addresses and what would happen to each. `terraform plan` run
+locally shows the values.
+
+**On a pull request** that touches `infra/`, the `terraform plan` check plans its merge commit
+against what is applied now and lists each resource with its action (create, update in place,
+replace, destroy, import, move) in the run's summary. It is green whenever the plan succeeds,
+because changes are the point. A warning means something would be destroyed or replaced: read the
+local plan before applying. The list also includes anything already pending on main. A notice
+saying the plan was skipped is expected for forks, Dependabot, and until `AWS_PLAN_ROLE_ARN` is
+set.
+
+**The nightly drift check** plans `main` at 10:23 UTC. A failure, which GitHub emails you about,
+means AWS and `main` disagree: an `infra/` change merged without `terraform apply`, a change made
+in the console, or a provider upgrade Dependabot merged. Run `terraform plan` locally; if the change
+is wanted, apply it; if it came from outside Terraform, undo it there or adopt it into the code. An
+error naming `AccessDenied` means the plan role lacks a read: add the action to
+`infra/main/github_plan.tf` and apply. A value changed in `terraform.tfvars` must also change in the
+matching secret, or it shows up as drift. GitHub stops scheduled workflows after 60 days without
+activity in the repository; re-enable it under Actions.
+
 ### Recommended branch protection (set these by hand in GitHub's UI)
 
 **Settings → General → Pull Requests:** allow **squash merging only**, set the default commit
@@ -356,7 +388,8 @@ message to **"Pull request title"** (git-cliff reads those titles), and auto-del
 
 **Settings → Rules → Rulesets** targeting `main`: require a pull request (0 approvals is fine when
 you're solo — GitHub won't let you approve your own); require status checks `frontend`, `backend`,
-`repo`, `terraform`, `pr-title` (they only appear in the picker after running once); require
+`repo`, `terraform`, `pr-title` (they only appear in the picker after running once; do **not**
+require `terraform plan`, which runs only when `infra/` changes); require
 branches to be up to date; block force pushes; restrict deletions. Do **not** require signed
 commits — the release workflow's changelog commit would be rejected. Add a second ruleset
 targeting tag `v*` restricting who can create or delete tags.
@@ -400,5 +433,6 @@ Roughly in priority order:
 | **The legacy Supabase keys are still switched on**          | The app runs on the publishable key, but the legacy `anon` and `service_role` keys keep working until they are turned off in the dashboard, and a copy of the service-role key sits in older Terraform state versions. Move to the new JWT signing keys, wait an hour, then turn the legacy keys off; Supabase retires them in early 2027. |
 | **The concurrency half of the spend ceiling is not on yet** | `lambda_reserved_concurrency` stays `-1` until the account's Lambda quota is raised above 10 (see [Spend ceiling](#spend-ceiling)). Until then the account's own cap of 10 is the bound, and when AWS raises that cap as the account ages, nothing bounds spend until the reservation is applied.                                          |
 | **The Function URL is public at the AWS level**             | Data is protected by tokens and RLS, but any caller can invoke the function. CloudFront in front with IAM auth (or API Gateway) would close it.                                                                                                                                                                                            |
+| **The drift check can go quiet**                            | GitHub disables the nightly `terraform plan` after 60 days without repository activity, and it skips with a warning while `AWS_PLAN_ROLE_ARN` is unset. A skipped run is green.                                                                                                                                                            |
 | **No staging, no custom domain, single region**             | `main` deploys straight to the only environment, served from `*.cloudfront.net` and `*.lambda-url.*.on.aws`.                                                                                                                                                                                                                               |
 | **CloudFront's SPA fallback masks 404s**                    | A missing asset returns `index.html` with a 200 — the price of deep links working.                                                                                                                                                                                                                                                         |

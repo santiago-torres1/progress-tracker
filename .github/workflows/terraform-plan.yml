@@ -1,0 +1,417 @@
+# Terraform plan for infra/main. It never applies: no step calls `terraform apply`, and the role it
+# assumes can only read.
+#
+#   pull_request into main that touches infra/** (or this file)
+#       -> plan the pull request's merge commit against what is applied now, and list what would
+#          change in the job summary. Changes are what such a pull request is for, so they pass; a
+#          plan that destroys or replaces adds a warning. A Terraform error fails the job.
+#   schedule (nightly) and workflow_dispatch on main
+#       -> drift check: plan main with -detailed-exitcode. Any pending change (merged but never
+#          applied, or changed outside Terraform) FAILS the run, and GitHub emails about a failed
+#          scheduled run. GitHub disables a scheduled workflow after 60 days without activity in
+#          the repository; re-enable it from the Actions tab.
+#
+# Not a required status check, and it must never become one: the path filter means it does not run
+# on most pull requests, and a required check that never runs blocks a pull request forever.
+#
+# AWS access: GitHub OIDC -> the read-only role in infra/main/github_plan.tf, never the deploy role.
+# It trusts two subject claims, both in GitHub's immutable form: this repository's pull_request runs,
+# and its main branch (schedule and workflow_dispatch). Pull requests from forks get no OIDC token
+# and no secrets, and Dependabot's runs get Dependabot secrets instead of these, so both skip with a
+# notice. So does every run until AWS_PLAN_ROLE_ARN is set, i.e. until infra/main is applied.
+#
+# Anyone who can push a branch here can edit this workflow in a pull request and run what they like
+# with the plan role. It is read-only, but it can read the current state, which holds the budget's
+# recipients. Write access to this repository is the trust boundary. Uses `pull_request`, never
+# `pull_request_target`: that runs with main's subject claim and secrets on a fork's behalf.
+#
+# Public repository: logs, job summaries and annotations are world-readable, and a plan's values
+# include the budget's recipients (not marked sensitive) and ARNs that carry the account ID. So:
+#   - the human-readable plan goes to /dev/null, and the plan file is deleted, never uploaded;
+#   - the summary is built from `terraform show -json` by a jq program that reads only addresses,
+#     output names and actions;
+#   - errors are printed with Terraform's "<expression> is <value>" lines removed;
+#   - every recipient address is masked, and TF_LOG must not be set (it logs every value read).
+name: Terraform plan
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - '.github/workflows/terraform-plan.yml'
+  schedule:
+    # Daily at 10:23 UTC. Off the hour, when GitHub's scheduler is busiest and delays or drops runs.
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels its older plan. The nightly run and manual runs on
+# main share one group and queue rather than cancel. Nothing here shares deploy.yml's group.
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: terraform plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # request the OIDC token that is exchanged for the read-only plan role
+    defaults:
+      run:
+        shell: bash # bash --noprofile --norc -eo pipefail
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: '0'
+      # The remote state, named as infra/bootstrap names it and keyed as in
+      # infra/main/backend.hcl.example. The bucket name ends in the account ID, which is derived at
+      # run time and never stored. infra/main/github_plan.tf grants reads on exactly these names:
+      # change both together.
+      TF_STATE_BUCKET_PREFIX: progress-tracker-tfstate-
+      TF_STATE_KEY: main/terraform.tfstate
+      TF_LOCK_TABLE: progress-tracker-tflock
+    steps:
+      # Every run that cannot get the plan role's credentials stops here with a notice, not a failure.
+      # Only whether AWS_PLAN_ROLE_ARN is set reaches this step, never its value.
+      - name: Check for credentials
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HAS_PLAN_ROLE: ${{ secrets.AWS_PLAN_ROLE_ARN != '' }}
+        run: |
+          level=notice
+          reason=""
+          if [[ "${EVENT_NAME}" != "pull_request" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            reason="The plan role trusts pull requests and main only, and this run is for ${GITHUB_REF}. Run it on main."
+          elif [[ "${EVENT_NAME}" == "pull_request" && "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]]; then
+            reason="Pull requests from forks get no OIDC token and no secrets, so they cannot be planned here. The nightly drift check plans main once it merges."
+          elif [[ "${HAS_PLAN_ROLE}" != "true" && "${PR_AUTHOR}" == "dependabot[bot]" ]]; then
+            reason="Dependabot's runs receive Dependabot secrets, not Actions secrets, so AWS_PLAN_ROLE_ARN is empty here. The nightly drift check plans main once this merges."
+          elif [[ "${HAS_PLAN_ROLE}" != "true" ]]; then
+            reason="AWS_PLAN_ROLE_ARN is not set. The plan role exists only once infra/main is applied; then set the secret from: terraform -chdir=infra/main output -raw github_plan_role_arn"
+            if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+              level=warning
+              reason="The drift check is not running. ${reason}"
+            fi
+          elif [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
+            reason="This run was given no OIDC token (GitHub withholds one from pull requests from forks), so it cannot assume the plan role."
+          fi
+
+          if [[ -n "${reason}" ]]; then
+            echo "::${level} title=No terraform plan::${reason}"
+            {
+              echo "### Terraform plan: skipped"
+              echo
+              echo "${reason}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # infra/main fails validation without budget_alert_emails. The secret is checked and each
+      # address masked before anything can print one: GitHub masks a secret only as a whole string,
+      # so an address quoted on its own would otherwise reach the log. Never echoed.
+      - name: Check Terraform inputs
+        if: steps.gate.outputs.run == 'true'
+        env:
+          BUDGET_ALERT_EMAILS: ${{ secrets.BUDGET_ALERT_EMAILS }}
+        run: |
+          if [[ -z "${BUDGET_ALERT_EMAILS}" ]]; then
+            echo "::error title=BUDGET_ALERT_EMAILS is not set::infra/main requires budget_alert_emails, so every plan fails without it. Set the secret to the same addresses as infra/main/terraform.tfvars, as a JSON list: [\"you@your-domain\"]."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' \
+            <<< "${BUDGET_ALERT_EMAILS}" > /dev/null 2>&1; then
+            echo "::error title=BUDGET_ALERT_EMAILS is not a JSON list::Set it to a JSON list of strings, e.g. [\"you@your-domain\"], the same addresses as infra/main/terraform.tfvars."
+            exit 1
+          fi
+          while IFS= read -r address; do
+            echo "::add-mask::${address}"
+          done < <(jq -r '.[]' <<< "${BUDGET_ALERT_EMAILS}")
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+        with:
+          persist-credentials: false
+
+      # terraform_wrapper MUST stay false: the wrapper echoes everything terraform prints into the log
+      # and into step outputs, which would publish the plan this workflow keeps out of the log.
+      - uses: hashicorp/setup-terraform@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          terraform_version: 1.16.2
+          terraform_wrapper: false
+
+      # Same provider cache as ci.yml's terraform job (same key), restored before AWS credentials
+      # exist in the job. Terraform reuses a cached provider only if it matches the lock file's hashes.
+      - name: Prepare provider plugin cache
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          echo "TF_PLUGIN_CACHE_DIR=${HOME}/.terraform.d/plugin-cache" >> "${GITHUB_ENV}"
+          mkdir -p "${HOME}/.terraform.d/plugin-cache"
+
+      - uses: actions/cache@v6
+        if: steps.gate.outputs.run == 'true'
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: terraform-providers-${{ runner.os }}-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
+
+      # 900 s, the shortest session AWS allows: a plan takes a few minutes.
+      - name: Configure AWS credentials (OIDC, read-only plan role)
+        if: steps.gate.outputs.run == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          role-session-name: gha-terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+
+      # The state bucket's name ends in the account ID, derived here (sts:GetCallerIdentity needs no
+      # permission). The state is assumed to be in AWS_REGION, as backend.hcl.example has it.
+      # -lockfile=readonly: fail instead of changing provider versions or checksums.
+      - name: terraform init
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::${account_id}"
+          terraform -chdir=infra/main init -input=false -lock=false -lockfile=readonly -no-color \
+            -backend-config="bucket=${TF_STATE_BUCKET_PREFIX}${account_id}" \
+            -backend-config="key=${TF_STATE_KEY}" \
+            -backend-config="region=${AWS_REGION}" \
+            -backend-config="dynamodb_table=${TF_LOCK_TABLE}" \
+            -backend-config="encrypt=true"
+
+      # -lock=false: this job never takes the state lock (its role cannot write one). The price is that
+      # it neither waits for nor blocks an apply in progress, so a plan that overlaps one can report
+      # changes that apply is making right then: re-run it. The benefit is that a cancelled run can
+      # never leave a lock behind for a human to force-unlock. Plans never write state either way.
+      - name: terraform plan
+        id: plan
+        if: steps.gate.outputs.run == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUDGET_ALERT_EMAILS: ${{ secrets.BUDGET_ALERT_EMAILS }}
+          BUDGET_NAME: ${{ secrets.BUDGET_NAME }}
+        run: |
+          # Terraform's debug log records every value the plan reads, request and response bodies
+          # included, and this log is public.
+          for name in TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH; do
+            if [[ -n "${!name:-}" ]]; then
+              echo "::error title=${name} is set::Terraform's debug log records every value the plan reads, and this log is public. Remove ${name} from this workflow."
+              exit 1
+            fi
+          done
+
+          # The variables reach Terraform in this step only. An empty TF_VAR_budget_name would mean ""
+          # rather than unset, and fail validation, so it is exported only when the secret is set.
+          export TF_VAR_budget_alert_emails="${BUDGET_ALERT_EMAILS}"
+          if [[ -n "${BUDGET_NAME}" ]]; then
+            export TF_VAR_budget_name="${BUDGET_NAME}"
+          fi
+
+          umask 077
+          plan_file="${RUNNER_TEMP}/tfplan"
+          errors="${RUNNER_TEMP}/tfplan-errors.txt"
+          trap 'rm -f "${plan_file}" "${errors}"' EXIT
+
+          # stdout is the human-readable plan, values and all: it goes nowhere. Errors go to a file.
+          # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes pending.
+          status=0
+          terraform -chdir=infra/main plan -input=false -lock=false -no-color -detailed-exitcode \
+            -out="${plan_file}" > /dev/null 2> "${errors}" || status=$?
+
+          if (( status != 0 && status != 2 )); then
+            # Printed, because "AccessDenied ... is not authorized to perform: <action>" is how a read
+            # permission missing from github_plan.tf shows up. Terraform prints the value of each
+            # expression an error involves, on lines starting with "│" under a "├──" rule; those lines
+            # are dropped. Messages, locations and source lines (all public in this repository) stay.
+            LC_ALL=C sed -E '/^[[:space:]]*(├|│)/d' "${errors}"
+            echo "::error title=terraform plan failed::See the errors above. An AccessDenied names the read action infra/main/github_plan.tf is missing; add it there and apply."
+            exit 1
+          fi
+
+          # The summary reads ONLY: resource addresses (and a moved resource's previous address),
+          # output names, the actions planned for each, whether it is an import, whether it was also
+          # changed outside Terraform, Terraform's reason code for a replace, destroy or deferred read,
+          # and the names of the top-level attributes forcing a replace. It never reads .change.before,
+          # .change.after, .change.importing's ID, .variables, .prior_state, .planned_values or
+          # .configuration, which is where the values are.
+          summary="$(terraform -chdir=infra/main show -json -no-color "${plan_file}" | jq -c "$(cat <<'JQ'
+          def action_label:
+            if . == ["create"] then "create"
+            elif . == ["update"] then "update in place"
+            elif . == ["delete"] then "destroy"
+            elif . == ["delete", "create"] then "replace (destroy, then create)"
+            elif . == ["create", "delete"] then "replace (create, then destroy)"
+            elif . == ["read"] then "read during apply"
+            elif . == ["forget"] then "forget (remove from state only)"
+            elif . == ["no-op"] then "no change"
+            else map(select(test("^[a-z-]+$"))) | join(", ") end;
+          def reason_label:
+            {
+              replace_because_tainted: "tainted",
+              replace_because_cannot_update: "cannot be updated in place",
+              replace_by_request: "replacement requested",
+              replace_by_triggers: "replace_triggered_by",
+              delete_because_no_resource_config: "no longer in the configuration",
+              delete_because_no_module: "its module is no longer in the configuration",
+              delete_because_wrong_repetition: "count or for_each was added or removed",
+              delete_because_count_index: "count no longer includes it",
+              delete_because_each_key: "for_each no longer includes it",
+              delete_because_no_move_target: "a moved block points at nothing",
+              read_because_config_unknown: "its arguments are known only during apply",
+              read_because_dependency_pending: "something it depends on changes first"
+            }[.] // (select(test("^[a-z_]+$")) // "other");
+          ([.resource_drift[]?.address] | unique) as $drifted
+          | {
+              resources: [
+                .resource_changes[]?
+                | select(.change.actions != ["no-op"] or .change.importing != null
+                    or .previous_address != null)
+                | {
+                    address,
+                    actions: .change.actions,
+                    action: (.change.actions | action_label),
+                    importing: (.change.importing != null),
+                    moved_from: .previous_address,
+                    deposed: (.deposed != null),
+                    reason: (if .action_reason then (.action_reason | reason_label) else null end),
+                    forced_by: ([.change.replace_paths[]?[0] | strings] | unique),
+                    drifted: (.address as $a | any($drifted[]; . == $a))
+                  }
+              ],
+              outputs: [
+                (.output_changes // {}) | to_entries[]
+                | select(.value.actions != ["no-op"])
+                | {name: .key, action: (.value.actions | action_label)}
+              ]
+            }
+          | .counts = (
+              .resources as $r
+              | [
+                  ([$r[] | select(.actions == ["create"])] | length | "\(.) to create"),
+                  ([$r[] | select(.actions == ["update"])] | length | "\(.) to update in place"),
+                  ([$r[] | select(.actions | (. == ["delete", "create"] or . == ["create", "delete"]))]
+                    | length | "\(.) to replace"),
+                  ([$r[] | select(.actions == ["delete"])] | length | "\(.) to destroy"),
+                  ([$r[] | select(.importing)] | length | "\(.) to import"),
+                  ([$r[] | select(.moved_from != null)] | length | "\(.) to move"),
+                  ([$r[] | select(.actions == ["read"])] | length | "\(.) to read during apply"),
+                  ([$r[] | select(.actions == ["forget"])] | length | "\(.) to forget"),
+                  (.outputs | length | "\(.) output(s) to change")
+                ]
+              | map(select(startswith("0 ") | not))
+              | if length == 0 then "no changes" else join(", ") end
+            )
+          | .destructive = ([.resources[] | select(.actions | index("delete"))] | length)
+          JQ
+          )")"
+
+          # Only the summary built above is rendered: addresses, output names and fixed words.
+          report="$(jq -r "$(cat <<'JQ'
+          def code: "`" + (gsub("`"; "'") | gsub("\\|"; "\\|")) + "`";
+          def notes:
+            [
+              (if .importing then "import" else empty end),
+              (if .moved_from then "moved from " + (.moved_from | code) else empty end),
+              (.reason // empty),
+              (if (.forced_by | length) > 0 then "forced by " + (.forced_by | map(code) | join(", "))
+               else empty end),
+              (if .deposed then "deposed object" else empty end),
+              (if .drifted then "also changed outside Terraform" else empty end)
+            ] | join("; ");
+          (if (.resources | length) > 0 then
+            "| Resource | Action | Notes |",
+            "| --- | --- | --- |",
+            (.resources[] | "| \(.address | code) | \(.action) | \(notes) |"),
+            ""
+          else empty end),
+          (if (.outputs | length) > 0 then
+            "| Output | Action |",
+            "| --- | --- |",
+            (.outputs[] | "| \(.name | code) | \(.action) |"),
+            ""
+          else empty end)
+          JQ
+          )" <<< "${summary}")"
+          counts="$(jq -r '.counts' <<< "${summary}")"
+          destructive="$(jq -r '.destructive' <<< "${summary}")"
+
+          changes=false
+          if (( status == 2 )); then
+            changes=true
+          fi
+
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if [[ "${changes}" == true ]]; then
+              heading="Terraform plan for infra/main: ${counts}"
+              intro="What \`terraform apply\` would do if a human ran it on this pull request's merge commit now. Nothing was applied, and merging applies nothing. This also lists anything already pending on main: changes merged but never applied, and changes made outside Terraform."
+            else
+              heading="Terraform plan for infra/main: no changes"
+              intro="Applied, this pull request would change nothing in AWS."
+            fi
+          else
+            if [[ "${changes}" == true ]]; then
+              heading="Drift: infra/main and AWS disagree (${counts})"
+              intro="main's infra/main does not match what is in AWS: something merged was never applied, or something was changed outside Terraform. Run \`terraform plan\` locally, read it, then apply it, or undo the change made outside Terraform."
+            else
+              heading="No drift: infra/main matches AWS"
+              intro="main's infra/main and AWS agree."
+            fi
+          fi
+
+          {
+            echo "### ${heading}"
+            echo
+            echo "${intro}"
+            echo
+            if [[ -n "${report}" ]]; then
+              # $(...) dropped the report's trailing blank line, and without one Markdown would read
+              # the next paragraph as another table row.
+              echo "${report}"
+              echo
+            elif [[ "${changes}" == true ]]; then
+              echo "Terraform reports changes that this summary does not list. Run \`terraform plan\` locally."
+              echo
+            fi
+            echo "Only addresses and actions are shown, because this repository and its logs are public and a plan's values include the budget's recipients and ARNs that carry the account ID. \`terraform plan\` run locally shows the values."
+          } > "${RUNNER_TEMP}/tfplan-summary.md"
+          cat "${RUNNER_TEMP}/tfplan-summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          cat "${RUNNER_TEMP}/tfplan-summary.md"
+          rm -f "${RUNNER_TEMP}/tfplan-summary.md"
+
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if (( destructive > 0 )); then
+              echo "::warning title=This plan destroys or replaces::${destructive} resource(s) would be destroyed or replaced. Read terraform plan locally before applying (${counts})."
+            elif [[ "${changes}" == true ]]; then
+              echo "::notice title=Terraform plan::${counts}"
+            fi
+          fi
+
+          {
+            echo "changes=${changes}"
+            echo "counts=${counts}"
+          } >> "${GITHUB_OUTPUT}"
+
+      # Nightly and manual runs on main only: any pending change fails the run, which is what makes
+      # GitHub send the email. A pull request's plan is expected to have changes and never fails here.
+      - name: Drift check
+        if: steps.gate.outputs.run == 'true' && github.event_name != 'pull_request'
+        env:
+          CHANGES: ${{ steps.plan.outputs.changes }}
+          COUNTS: ${{ steps.plan.outputs.counts }}
+        run: |
+          if [[ "${CHANGES}" == true ]]; then
+            echo "::error title=infra/main has drifted from AWS::${COUNTS}. Merged but never applied, or changed outside Terraform: run terraform plan locally, read it, and apply it (or undo the outside change)."
+            exit 1
+          fi
+          echo "No drift: infra/main matches AWS."

@@ -1,6 +1,6 @@
 # Most outputs feed a GitHub Actions secret of the same meaning (named in each
-# description). None of them are credentials. After pass 2, set all six at once
-# with the loop in the `github_secrets` description.
+# description). None of them are credentials. After pass 2, set all seven at
+# once with the loop in the `github_secrets` description.
 
 output "aws_region" {
   description = "GitHub secret: AWS_REGION"
@@ -10,6 +10,11 @@ output "aws_region" {
 output "github_actions_role_arn" {
   description = "GitHub secret: AWS_ROLE_ARN (the role deploy.yml assumes via OIDC)"
   value       = aws_iam_role.github_actions_deploy.arn
+}
+
+output "github_plan_role_arn" {
+  description = "GitHub secret: AWS_PLAN_ROLE_ARN (the read-only role terraform-plan.yml assumes via OIDC to run terraform plan; never the deploy role)"
+  value       = aws_iam_role.github_actions_plan.arn
 }
 
 output "ecr_repository_url" {
@@ -46,7 +51,7 @@ output "cloudfront_domain_name" {
 
 output "github_secrets" {
   description = <<-EOT
-    GitHub secret name -> value, for every AWS-derived secret (SUPABASE_* are set separately).
+    GitHub secret name -> value, for every AWS-derived secret (SUPABASE_* and BUDGET_* are set separately).
     Set them all with the GitHub CLI (from the repo root):
       terraform -chdir=infra/main output -json github_secrets \
         | jq -r 'to_entries[] | "\(.key)\t\(.value)"' \
@@ -55,6 +60,7 @@ output "github_secrets" {
   value = {
     AWS_REGION                 = var.aws_region
     AWS_ROLE_ARN               = aws_iam_role.github_actions_deploy.arn
+    AWS_PLAN_ROLE_ARN          = aws_iam_role.github_actions_plan.arn
     ECR_REPOSITORY_URI         = aws_ecr_repository.backend.repository_url
     LAMBDA_FUNCTION_NAME       = aws_lambda_function.backend.function_name
     S3_FRONTEND_BUCKET         = aws_s3_bucket.frontend.bucket

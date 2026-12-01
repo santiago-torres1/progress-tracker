@@ -508,10 +508,11 @@ Constraints that break deploys if ignored (learned while writing `infra/main`):
 - Terraform's `aws_lambda_function` ignores `image_uri` and `environment` — CI owns both.
 - `reserved_concurrent_executions` belongs to Terraform, not CI: it is not in `ignore_changes`, and
   `deploy.yml` must never call `put-function-concurrency` (the role is not granted it).
-- **Terraform is never applied by CI.** `ci.yml` runs `fmt` and `validate` with `-backend=false`:
-  no state, no credentials, no plan. Every change under `infra/` reaches AWS only because a human
-  ran `terraform apply`, so an `infra/` change that the app depends on must be applied _before_
-  the pull request needing it merges — otherwise the deploy is the thing that finds out.
+- **Terraform is never applied by CI.** `ci.yml` runs `fmt` and `validate` with `-backend=false`;
+  `terraform-plan.yml` plans `infra/main` with a separate read-only role (see "Plan contract"
+  below). Every change under `infra/` reaches AWS only because a human ran `terraform apply`, so an
+  `infra/` change that the app depends on must be applied _before_ the pull request needing it
+  merges — otherwise the deploy is the thing that finds out.
 - `infra/main` needs AWS provider `~> 6.28` (auto-creates both public Function URL permissions).
 - Adding an AWS call to `deploy.yml` means adding its IAM action to `infra/main/github_oidc.tf`
   and to the list above, in the same PR.
@@ -543,10 +544,47 @@ released before version tagging existed carry only their SHA; one can be given
 its version tag by re-putting its manifest (`aws ecr batch-get-image` → `aws ecr put-image
 --image-tag v<version> --image-digest <its digest>`).
 
-**GitHub secrets (exact names):** `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`,
+**GitHub secrets (exact names):** deploy: `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_URI`,
 `LAMBDA_FUNCTION_NAME`, `S3_FRONTEND_BUCKET`, `CLOUDFRONT_DISTRIBUTION_ID`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`. The AWS account ID is never stored. No workflow reads a
+`SUPABASE_ANON_KEY`. Plan: `AWS_REGION`, `AWS_PLAN_ROLE_ARN`, `BUDGET_ALERT_EMAILS` (a JSON list),
+and `BUDGET_NAME` whenever `terraform.tfvars` sets `budget_name`. Any other variable
+`terraform.tfvars` sets must be mirrored too, or the nightly check reports it as drift — so prefer
+changing a default in `variables.tf`. The AWS account ID is never stored. No workflow reads a
 `SUPABASE_SERVICE_ROLE_KEY` secret; if one is still set, it can be deleted.
+
+## Plan contract (`terraform-plan.yml` → the role in `infra/main/github_plan.tf`)
+
+Pull requests touching `infra/**` get a plan of their merge commit. A nightly run, and manual runs
+on main, plan main with `-detailed-exitcode` and **fail on any pending change**: merged but not
+applied, or changed outside Terraform. It never applies. It is not a required check (its path
+filter means it rarely runs) and must never become one. GitHub disables scheduled workflows after
+60 days without repository activity.
+
+- **Role:** `<prefix>-github-actions-plan`, never the deploy role. Its trust allows exactly
+  `repo:OWNER@OWNER_ID/NAME@REPO_ID:pull_request` and `…:ref:refs/heads/main`. Forks get no token
+  and no secrets; Dependabot runs get no Actions secrets; both skip with a notice. Anyone with
+  write access can run any code with this role from a pull request.
+- **It reads, and nothing else:** the current state object only (`s3:GetObject` on the key; no
+  `s3:ListBucket`, which the S3 backend tolerates), and an explicit **Deny** on
+  `s3:GetObjectVersion*` and `s3:ListBucketVersions`, because old state versions hold the old
+  service-role key. `dynamodb:GetItem` on the lock table is for the digest check; plans use
+  `-lock=false`, so the role holds no lock-write permission. Beyond that, the refresh reads for
+  each resource, scoped to it. `Resource "*"` appears only on `cloudfront:ListCachePolicies`,
+  `cloudfront:ListResponseHeadersPolicies` and (with a shared OIDC provider)
+  `iam:ListOpenIDConnectProviders`; `logs:DescribeLogGroups` is scoped to `log-group:*` in the
+  account and region. Never use the managed `ReadOnlyAccess` policy.
+- **Adding a resource to `infra/main` means adding its read actions to `github_plan.tf` in the
+  same PR.** Otherwise every plan fails with AccessDenied once a human applies it. A provider
+  upgrade can add a read call the same way.
+- **The repository is public, so its logs are too.** The workflow never prints a plan's values:
+  the human-readable plan goes to `/dev/null`, the plan file is deleted and never uploaded, and the
+  summary comes from `show -json` via jq and holds addresses and actions only. Errors are printed
+  without Terraform's `│ … is <value>` lines; the account ID and recipient addresses are masked;
+  `TF_LOG*` must be unset. Never `for_each` over a value that must stay private: the key becomes
+  part of the address.
+- **Never add a `pull_request_target` or `issue_comment` workflow that requests
+  `id-token: write`.** It runs with main's subject claim on a stranger's behalf, and both roles
+  trust that claim.
 
 ## Coding conventions
 
