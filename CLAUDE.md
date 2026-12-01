@@ -89,8 +89,13 @@ requirements, not suggestions; a change that weakens one needs the human's agree
   goals per user, on entries per goal, and on the length of every free-text field.
 - **Rate limiting** on writes, keyed by session and by IP, plus Supabase's own anonymous sign-in
   rate limit so one machine cannot mint thousands of accounts.
-- **Cost ceilings are part of security**: Lambda reserved concurrency and an AWS Budgets alert
-  bound the blast radius of abuse. Unbounded spend is the real vulnerability here.
+- **Cost ceilings are part of security**: Lambda reserved concurrency
+  (`lambda_reserved_concurrency`) and an AWS Budgets alert (`infra/main/budget.tf`) bound the blast
+  radius of abuse. Unbounded spend is the real vulnerability here. Both belong to Terraform, and
+  the deploy role can change neither. The budget's recipients live only in the gitignored
+  `infra/main/terraform.tfvars`, because the repository is public. Reserved concurrency stays `-1`
+  until the account's Lambda quota is raised above 10, then becomes `10`; a quota rise without it
+  removes the ceiling.
 - **Never echo upstream errors, tokens or IDs** in a response body. Short reason codes only.
 - Request bodies are size-limited and every field is validated at the boundary; no `as` casts on
   anything that arrived over the wire.
@@ -501,6 +506,8 @@ Constraints that break deploys if ignored (learned while writing `infra/main`):
   `SUPABASE_URL` and `SUPABASE_ANON_KEY` together, never `SUPABASE_SERVICE_ROLE_KEY`, and never
   set `GIT_SHA` there (it's baked into the image).
 - Terraform's `aws_lambda_function` ignores `image_uri` and `environment` — CI owns both.
+- `reserved_concurrent_executions` belongs to Terraform, not CI: it is not in `ignore_changes`, and
+  `deploy.yml` must never call `put-function-concurrency` (the role is not granted it).
 - **Terraform is never applied by CI.** `ci.yml` runs `fmt` and `validate` with `-backend=false`:
   no state, no credentials, no plan. Every change under `infra/` reaches AWS only because a human
   ran `terraform apply`, so an `infra/` change that the app depends on must be applied _before_

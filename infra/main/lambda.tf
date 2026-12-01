@@ -97,6 +97,21 @@ resource "aws_lambda_function" "backend" {
   memory_size = var.lambda_memory_mb
   timeout     = var.lambda_timeout_seconds
 
+  # Spend ceiling, part 2 of 2 (part 1 is budget.tf): at most this many copies
+  # of the function run at once, so a flood of requests is throttled instead of
+  # scaling the bill. Reserving concurrency is free; provisioned concurrency is
+  # the billed feature, and this is not it.
+  #
+  # The default, -1, reserves nothing and is the provider's own default, so it
+  # changes nothing. It is the default because AWS keeps a minimum of the
+  # account's concurrency unreserved, and on an account whose quota is 10 that
+  # minimum is all of it: ANY reservation fails to apply until the quota is
+  # raised. README, "Spend ceiling", has the request and the number to set.
+  #
+  # Terraform owns this setting. deploy.yml never changes it: concurrency has
+  # its own API (PutFunctionConcurrency), which the deploy role is not granted.
+  reserved_concurrent_executions = var.lambda_reserved_concurrency
+
   lifecycle {
     # CI owns both of these after the first apply:
     #   image_uri   : `aws lambda update-function-code --image-uri <repo>:<sha>`
@@ -135,8 +150,10 @@ resource "aws_lambda_function" "backend" {
 # requires the caller's own Supabase token and is served as that user, so
 # row-level security decides what any request can reach; an unauthenticated
 # caller gets a 401 and nothing else. What that does NOT protect is spend --
-# an unauthenticated invoke still runs the function. The account's concurrency
-# cap of 10 and the $5 budget alarm are what bound that today.
+# an unauthenticated invoke still runs the function. The spend ceiling bounds
+# that: the budget alarm in budget.tf, and the function's reserved concurrency
+# above (unreserved until the account's quota is raised, and until then the
+# account's own cap of 10 is the bound).
 #
 # Putting the URL itself behind auth is still the right move before this is
 # public: authorization_type = "AWS_IAM" fronted by CloudFront with an Origin

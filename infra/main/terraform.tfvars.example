@@ -1,5 +1,25 @@
-# Copy to terraform.tfvars (gitignored) only if you need to override defaults.
-# Every value below is the default. Nothing here is secret.
+# Copy to terraform.tfvars (gitignored), which Terraform loads automatically:
+#   cp infra/main/terraform.tfvars.example infra/main/terraform.tfvars
+# then set the REQUIRED value. This example file is committed and the
+# repository is public: real values go in terraform.tfvars only.
+
+# --- Required ---------------------------------------------------------------
+
+# Who the monthly budget (budget.tf) emails. The plan fails until this is set,
+# and it fails on this example address too (a reserved domain), so a copy that
+# was never edited cannot create a budget that mails nobody.
+budget_alert_emails = ["you@example.com"]
+
+# --- Adopting a budget made by hand -----------------------------------------
+
+# If the account already has a cost budget made in the AWS console, put its
+# EXACT name here and Terraform adopts it (the plan says "will be imported")
+# instead of creating a second one. Leave it commented out on a fresh account.
+# Once set, keep it: a budget cannot be renamed, so changing or removing it
+# replaces the budget.
+# budget_name = "My Monthly Cost Budget"
+
+# --- Optional: each line is commented out at its default. None is secret. ---
 
 # aws_region                  = "us-east-1"
 # project_name                = "progress-tracker"
@@ -18,3 +38,10 @@
 # Set to false if this AWS account already has an OIDC provider for
 # token.actions.githubusercontent.com (the account can only have one).
 # create_github_oidc_provider = true
+
+# Spend ceiling (README, "Spend ceiling"). The budget's monthly limit in USD:
+# monthly_budget_usd          = 5
+# Reserved concurrency: -1 reserves nothing, 0 throttles everything (the
+# emergency stop). Any reservation fails until the account's Lambda
+# "Concurrent executions" quota is raised above 10; then set 10.
+# lambda_reserved_concurrency = -1
