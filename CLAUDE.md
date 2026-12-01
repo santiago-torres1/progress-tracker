@@ -53,9 +53,15 @@ sweep runs in `pg_cron`, the publishable Supabase key is live, the deploy refuse
 missing a migration, and the budget, reserved concurrency and drift checks live in Terraform and
 CI.
 
-**Still open after `0.5.0`:** reserved concurrency waits on the account's Lambda quota being
-raised (README, "Spend ceiling"); Supabase's JWT signing keys, then turning the legacy keys off,
-before early 2027.
+**What comes next is in [`docs/roadmap.md`](docs/roadmap.md) — read it after this file.** The
+order is agreed: `0.5.1` cleanup (Supabase's JWT signing keys and turning the legacy keys off,
+before early 2027; reserved concurrency once the Lambda quota is raised; front-end leftovers),
+then a UI/UX revamp across `0.6.x` patches, then authentication in `0.7.0`. It also records what
+is true of the live system but invisible in the repository (Supabase keys and `pg_cron`, what was
+last applied in AWS, the GitHub secrets). **No version is started until the owner says so**, and
+the roadmap is the handoff between sessions: Claude's memory stays on the machine that wrote it,
+this repository does not. Keep `docs/roadmap.md` current when a version ships or a decision
+changes.
 
 **Product rules that the code must not quietly break:**
 
@@ -135,6 +141,7 @@ infra/main/            Terraform: ECR, Lambda, Function URL, S3+CloudFront, GitH
 .github/workflows/     ci.yml, deploy.yml, release.yml
 .claude/agents/        design-agent.md, features-agent.md, integration-agent.md
 scripts/               repo tooling (release prep) — not application code
+docs/                  roadmap.md (what is next), goal-catalogue.md, brand/ (the logo's sources)
 CLAUDE.md  README.md  CHANGELOG.md  cliff.toml
 ```
 
@@ -379,7 +386,10 @@ CHROME="/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
 
 `<you>` is the Windows user, which is not the WSL one — `cmd.exe /c "echo %TEMP%"` prints the
 folder. The file lands at `/mnt/c/Users/<you>/AppData/Local/Temp/pt-shots/out.png`; read it and
-LOOK at it. Wrap every call in `timeout 60`: a page that never goes idle (the lab's particle row,
+LOOK at it. **Without that Windows Chrome** — a Linux machine or a cloud session — the orchestrator
+installs a headless Chromium once (Playwright's `install chromium` is the simplest way), points
+`CHROME` at its binary and writes the screenshot to a Linux path; every flag and gallery parameter
+below is the same. Wrap every call in `timeout 60`: a page that never goes idle (the lab's particle row,
 once) holds headless Chrome forever. `?only=` narrows the page to the cases whose title matches,
 which is not a convenience: a window tall enough for the whole gallery comes back blank.
 `--dump-dom` with a `<pre>` that measures elements is how to get numbers rather than impressions —
@@ -628,9 +638,14 @@ artifact's identity.
 1. `git switch -c release/vX.Y.Z` → `npm run release:prepare -- X.Y.Z` (bumps versions, writes the
    `CHANGELOG.md` section with git-cliff). Edit the generated section for humans if needed.
 2. PR titled `chore(release): vX.Y.Z` → merge → `deploy.yml` deploys it.
-3. Tag that merged commit on `main` and push the tag → `release.yml` publishes the GitHub Release.
+3. Wait for that commit's deploy to pass, then tag **the squash commit of the release pull request**
+   on `main` — `gh pr view release/vX.Y.Z --json mergeCommit --jq .mergeCommit.oid` — and push the
+   tag → `release.yml` publishes the GitHub Release.
 
-A tag never deploys. The commit was already live when it merged; the Release is the record.
+**Tag the commit whose `package.json` files carry the version, never the feature merge before
+it.** `release.yml` refuses a tag that does not match all three, so a wrong tag publishes nothing:
+`v0.4.1-alpha` sat on the commit before its version bump for two months and had no Release until
+it was moved on 2026-12-01. A tag never deploys. The commit was already live when it merged; the Release is the record.
 
 **Conventions that keep this working:**
 
